@@ -269,7 +269,7 @@ class PhotonWebhookTests(unittest.TestCase):
 
 
 class RequestParsingTests(unittest.TestCase):
-    def test_completed_items_are_removed_from_sync_payload(self):
+    def test_inline_completions_are_separated_from_active_items_and_kept_for_history(self):
         payload = APP.parse_request({
             "body": '{"syncId":"s1","listName":"Floating Brain","items":['
             '{"externalId":"active","text":"Keep","completed":false},'
@@ -277,7 +277,7 @@ class RequestParsingTests(unittest.TestCase):
         })
 
         self.assertEqual([item["externalId"] for item in payload["items"]], ["active"])
-        self.assertEqual(payload["completedItems"], [])
+        self.assertEqual([item["externalId"] for item in payload["completedItems"]], ["done"])
 
     def test_completed_items_are_accepted_for_history(self):
         payload = APP.parse_request({

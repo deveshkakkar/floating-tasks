@@ -216,9 +216,11 @@ def daily_selection_item(user_id, date_key, generated_at, reminders, recent_sele
     }
 
 
-def _query_all_reminders(table, partition_key):
+def _query_all_reminders(table, partition_key, *, consistent=False):
     items = []
     query = {"KeyConditionExpression": Key("PK").eq(partition_key) & Key("SK").begins_with("REMINDER#")}
+    if consistent:
+        query["ConsistentRead"] = True
     while True:
         result = table.query(**query)
         items.extend(result.get("Items", []))
@@ -326,15 +328,29 @@ def active_handler(event, _context):
     query = {
         "KeyConditionExpression": Key("PK").eq(partition_key) & Key("SK").begins_with("REMINDER#"),
         "Limit": limit,
+        "ConsistentRead": True,
     }
     if cursor:
         query["ExclusiveStartKey"] = cursor
 
+    state_key = {"PK": partition_key, "SK": "SYNC#STATE"}
+    state = TABLE.get_item(Key=state_key, ConsistentRead=True).get("Item", {})
+    if state.get("syncLeaseUntil") or state.get("pendingUpload") or state.get("deletePending"):
+        return response(503, {"error": "sync_in_progress"})
+    # This is the last accepted full snapshot, not the time of the page read.
+    last_sync = state.get("lastSyncAt")
+    try:
+        validate_timestamp(last_sync)
+    except ValueError:
+        last_sync = None
     result = TABLE.query(**query)
+    if TABLE.get_item(Key=state_key, ConsistentRead=True).get("Item", {}) != state:
+        return response(503, {"error": "sync_in_progress"})
     next_cursor = encode_cursor(result.get("LastEvaluatedKey"))
     return response(200, {
         "items": active_reminder_items(result.get("Items", [])),
         "nextCursor": next_cursor,
+        "lastSyncAt": last_sync,
     })
 
 
@@ -359,7 +375,7 @@ def restore_handler(event, _context):
         return response(400, {"error": "invalid_request"})
 
     key = {"PK": f"USER#{user_id}", "SK": f"REMINDER#{external_id}"}
-    existing = TABLE.get_item(Key=key).get("Item")
+    existing = TABLE.get_item(Key=key, ConsistentRead=True).get("Item")
     if not existing or existing.get("status") != "DELETED":
         return response(404, {"error": "archived_reminder_not_found"})
     if existing.get("source") != "APPLE_REMINDERS":
@@ -368,10 +384,16 @@ def restore_handler(event, _context):
     restored = dict(existing)
     restored["status"] = "ACTIVE"
     restored["missingSyncCount"] = 0
-    restored.pop("missingSince", None)
+    for field in ("missingSince", "missingSyncId", "deletedAt"):
+        restored.pop(field, None)
     restored["expiresAt"] = int(datetime.now(timezone.utc).timestamp()) + ACTIVE_TTL_SECONDS
     restored["modifiedAt"] = now_iso()
-    TABLE.put_item(Item=restored)
+    try:
+        _put_reminder(restored, existing)
+    except Exception as error:
+        if _is_conditional_write_conflict(error):
+            return response(409, {"error": "reminder_changed"})
+        raise
     return response(200, {"restored": True, "externalId": external_id})
 
 
@@ -627,6 +649,7 @@ def parse_request(event):
     payload = parse_json_object(event)
     items = payload.get("items")
     validate_identifier(payload.get("syncId"))
+    validate_timestamp(payload.get("generatedAt"))
     if not isinstance(payload.get("listName"), str) or payload["listName"] != "Floating Brain":
         raise ValueError("invalid listName")
     if not isinstance(items, list) or len(items) > MAX_ITEMS:
@@ -641,27 +664,44 @@ def parse_request(event):
         validate_reminder_fields(item)
         if not item["completed"]:
             raise ValueError("invalid completed reminder state")
-    payload["completedItems"] = completed_items
+    # Older clients can put explicit completions in the mixed items array.
+    payload["completedItems"] = completed_items + [item for item in items if item["completed"]]
+    if len(payload["completedItems"]) > MAX_ITEMS:
+        raise ValueError("invalid completed item count")
+    ids = [item["externalId"] for item in items + completed_items]
+    if len(set(ids)) != len(ids) or any(ident.startswith("capture:") for ident in ids):
+        raise ValueError("conflicting reminder identifier")
     return payload
 
 
-def missing_record_updates(existing_records, incoming_ids, synced_at):
+def missing_record_updates(existing_records, incoming_ids, synced_at, sync_id=None, last_sync_id=None,
+                           *, stage=False):
     """Return soft-deletion updates after one successful sync omission."""
     updates = []
     for record in existing_records:
         external_id = record["SK"].removeprefix("REMINDER#")
         if (
             external_id in incoming_ids
-            or record.get("status") == "DELETED"
+            or record.get("status") != "ACTIVE"
             or record.get("source") != "APPLE_REMINDERS"
         ):
             continue
-        missing_count = int(record.get("missingSyncCount", 0)) + 1
+        previous = record.get("missingSyncId")
+        if sync_id and previous == sync_id:
+            continue  # A retry after an interrupted write must not count twice.
+        missing_count = int(record.get("missingSyncCount", 0))
+        # An uncommitted attempt may have updated some, but not all, rows.
+        if not previous or previous == last_sync_id:
+            missing_count += 1
         updated = dict(record)
+        if sync_id:
+            updated["missingSyncId"] = sync_id
         updated["missingSince"] = record.get("missingSince", synced_at)
         updated["missingSyncCount"] = missing_count
         updated["syncedAt"] = synced_at
-        if missing_count >= 3:
+        # Full uploads stage the count only. An unaccepted snapshot must
+        # never shorten a reminder's lifetime or change its status to DELETED.
+        if missing_count >= 3 and not stage:
             updated["status"] = "DELETED"
             updated["deletedAt"] = synced_at
             updated["expiresAt"] = epoch_seconds(synced_at) + DELETED_TTL_SECONDS
@@ -726,6 +766,245 @@ def archive_history_event(
     return True
 
 
+def _when(instant):
+    return datetime.fromisoformat(instant.replace("Z", "+00:00"))
+
+
+def _apple_update(user_id, item, old, synced_at, expires_at, generated=None):
+    """Archive an explicit completion before replacing its active row."""
+    completed = item["completed"]
+    status = "COMPLETED" if completed else "ACTIVE"
+    modified = item.get("modifiedAt")
+    previous = old.get("modifiedAt")
+    # Older device edits must not undo a newer edit. Swift encodes whole
+    # seconds, so prefer a completion over a reopen tied to the same instant.
+    stale = previous and modified and _when(modified) < _when(previous)
+    if old.get("status") == "COMPLETED":
+        through = old.get("completedThrough") or previous or old.get("syncedAt")
+        if not completed:
+            stale = not modified or not through or _when(modified) <= _when(through)
+        elif modified and through:
+            stale = _when(modified) < _when(through)
+    elif not completed and previous and not modified:
+        stale = True
+
+    fields = {
+        "text": item["text"],
+        "status": status,
+        "createdAt": item.get("createdAt"),
+        "modifiedAt": modified,
+        "dueAt": item.get("dueAt"),
+        "priority": Decimal(item.get("priority", 0)),
+    }
+    unchanged = all(old.get(key) == value for key, value in fields.items())
+    # A late completion may describe a real event before a more recent
+    # re-open. Preserve that history without rolling the live record back.
+    completion = old.get("archivedCompletion")
+    if completed and not unchanged:
+        fingerprint = hashlib.sha256(json.dumps(fields, default=json_default, sort_keys=True).encode()).hexdigest()
+        if not stale or completion != fingerprint:
+            archive_history_event(
+                user_id, "REMINDER_COMPLETED", modified or synced_at,
+                {"reminder": item, "source": "APPLE_REMINDERS"}, item["externalId"],
+                required=True,
+            )
+        completion = fingerprint
+    if stale:
+        updated = dict(old)
+        if completed:
+            updated["archivedCompletion"] = completion
+        for key in ("missingSyncCount", "missingSince", "missingSyncId"):
+            updated.pop(key, None)
+        if old.get("status") == "ACTIVE":
+            updated["expiresAt"] = expires_at
+        return updated if updated != old else None
+    # Keep the existing 30-day active TTL measured from each successful sync.
+    # Unchanged completion markers only need renewal before they age out.
+    if unchanged and not old.get("missingSyncCount"):
+        if old.get("expiresAt") == expires_at:
+            return None
+        if completed and old.get("expiresAt", 0) > expires_at - ACTIVE_TTL_SECONDS // 2:
+            return None
+    updated = {
+        **old, **fields,
+        "PK": f"USER#{user_id}",
+        "SK": f"REMINDER#{item['externalId']}",
+        "entityType": "REMINDER",
+        "expiresAt": expires_at,
+        "syncedAt": synced_at,
+        "source": "APPLE_REMINDERS",
+        "schemaVersion": 1,
+    }
+    for key in ("deletedAt", "missingSyncCount", "missingSince", "missingSyncId"):
+        updated.pop(key, None)
+    if completed:
+        # EventKit may omit lastModifiedDate. Preserve an ordering bound
+        # separately, without inventing a device modification timestamp.
+        through = modified or generated or synced_at
+        if not modified:
+            known = old.get("completedThrough") or previous
+            if known and (unchanged or _when(known) > _when(through)):
+                through = known
+        updated["completedThrough"] = through
+    else:
+        updated.pop("completedThrough", None)
+    if completion:
+        updated["archivedCompletion"] = completion
+    return updated
+
+
+def _put_reminder(item, old):
+    # A concurrent restore or another writer must not lose its change.
+    item["appleRevision"] = old.get("appleRevision", 0) + 1
+    if not old:
+        TABLE.put_item(Item=item, ConditionExpression="attribute_not_exists(PK)")
+        return
+    values = {":status": old["status"], ":source": "APPLE_REMINDERS"}
+    guard = "attribute_not_exists(appleRevision)"
+    if "appleRevision" in old:
+        guard = "appleRevision = :revision"
+        values[":revision"] = old["appleRevision"]
+    TABLE.put_item(
+        Item=item,
+        ConditionExpression="#status = :status AND #source = :source AND " + guard,
+        ExpressionAttributeNames={"#status": "status", "#source": "source"},
+        ExpressionAttributeValues=values,
+    )
+
+
+def _write_state(previous, **changes):
+    # Compare-and-swap also works on the old SYNC#STATE schema, which lacks
+    # syncRevision. A lease is longer than the function's 15 second timeout.
+    result = {**previous, **changes, "syncRevision": previous.get("syncRevision", 0) + 1}
+    if "syncRevision" in previous:
+        TABLE.put_item(
+            Item=result,
+            ConditionExpression="syncRevision = :expected",
+            ExpressionAttributeValues={":expected": previous["syncRevision"]},
+        )
+    else:
+        TABLE.put_item(Item=result, ConditionExpression="attribute_not_exists(syncRevision)")
+    return result
+
+
+def _deletions(records, sync_id):
+    return [row for row in records if row.get("source") == "APPLE_REMINDERS"
+            and row.get("status") == "ACTIVE" and row.get("missingSyncId") == sync_id
+            and row.get("missingSyncCount", 0) >= 3]
+
+
+def _finish_deletions(user_id, state, rows):
+    # The account marker already committed the snapshot. A retry only needs
+    # to archive and retire the still-active rows of that exact upload.
+    for old in rows:
+        deleted = dict(old, status="DELETED", deletedAt=state["lastSyncAt"],
+                       expiresAt=epoch_seconds(now_iso()) + DELETED_TTL_SECONDS)
+        archive_deleted_reminder(user_id, deleted)
+        _put_reminder(deleted, old)
+    return _write_state(state, syncLeaseUntil=0, deletePending=False)
+
+
+def _sync_apple(user_id, payload):
+    partition = f"USER#{user_id}"
+    key = {"PK": partition, "SK": "SYNC#STATE"}
+    prior = TABLE.get_item(Key=key, ConsistentRead=True).get("Item", key)
+    sync_id = payload["syncId"]
+    received = now_iso()
+    lease = epoch_seconds(received) + 20
+    if prior.get("syncLeaseUntil", 0) > epoch_seconds(received):
+        return response(503, {"error": "sync_in_progress"})
+    if prior.get("deletePending"):
+        locked = _write_state(prior, syncLeaseUntil=lease)
+        try:
+            records = _query_all_reminders(TABLE, partition, consistent=True)
+            prior = _finish_deletions(user_id, locked, _deletions(records, prior["lastOmissionId"]))
+        except Exception:
+            _write_state(locked, syncLeaseUntil=0)
+            raise
+    recent = prior.get("recentSyncs", [])
+    signature = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+    if prior.get("lastSyncId"):
+        recent = [{"id": prior["lastSyncId"], "signature": prior.get("lastSyncSignature")}, *recent]
+    replay = next((entry for entry in recent if entry["id"] == sync_id), None)
+    if replay:
+        if replay["signature"] and replay["signature"] != signature:
+            return response(409, {"error": "sync_id_reused"})
+        return response(200, {"syncId": sync_id, "idempotent": True})
+
+    pending = prior.get("pendingUpload") or {}
+    if pending.get("id") == sync_id and pending["signature"] != signature:
+        return response(409, {"error": "sync_id_reused"})
+    generated = payload.get("generatedAt")
+    if generated and _when(generated) > _when(received) + timedelta(minutes=5):
+        return response(400, {"error": "future_snapshot"})
+    floor = pending.get("generatedAt") or prior.get("lastGeneratedAt")
+    if floor and (not generated or _when(generated) < _when(floor)):
+        return response(409, {"error": "stale_snapshot"})
+    # iOS rebuilds the request UUID and timestamp on a transport retry.
+    # Use the same write horizon for an interrupted identical list so each
+    # attempt can move past rows it already refreshed.
+    incoming = payload["completedItems"] + payload["items"]
+    content = hashlib.sha256(json.dumps(sorted(incoming, key=lambda row: row["externalId"]),
+                                        sort_keys=True).encode()).hexdigest()
+    if (generated and generated == prior.get("lastGeneratedAt")
+            and content == prior.get("lastContent") and not pending):
+        return response(200, {"syncId": sync_id, "idempotent": True})
+    # A device might return days after a failed sync. Do not write expired TTLs.
+    resume = (pending.get("content") == content
+              and 0 <= epoch_seconds(received) - epoch_seconds(pending["startedAt"]) < 86400)
+    synced_at = pending["startedAt"] if resume else received
+    omission_id = pending["omissionId"] if resume else sync_id
+    attempt = {"id": sync_id, "signature": signature, "content": content, "startedAt": synced_at,
+               "generatedAt": generated, "omissionId": omission_id}
+    locked = _write_state(prior, syncLeaseUntil=lease, pendingUpload=attempt)
+    touched = bool(pending)
+    try:
+        records = _query_all_reminders(TABLE, partition, consistent=True)
+        existing = {row["SK"].removeprefix("REMINDER#"): row for row in records}
+        ids = {item["externalId"] for item in incoming}
+        if any(existing[ident].get("source") != "APPLE_REMINDERS" for ident in ids & existing.keys()):
+            _write_state(locked, syncLeaseUntil=0, pendingUpload=prior.get("pendingUpload"))
+            return response(409, {"error": "reminder_source_conflict"})
+        expires_at = epoch_seconds(synced_at) + ACTIVE_TTL_SECONDS
+        for item in incoming:
+            old = existing.get(item["externalId"], {})
+            update = _apple_update(user_id, item, old, synced_at, expires_at, generated)
+            if update:
+                touched = True
+                _put_reminder(update, old)
+                existing[item["externalId"]] = update
+
+        last_omission = prior.get("lastOmissionId") or prior.get("lastSyncId")
+        for record in missing_record_updates(records, ids, synced_at, omission_id, last_omission, stage=True):
+            ident = record["SK"].removeprefix("REMINDER#")
+            touched = True
+            _put_reminder(record, existing[ident])
+            existing[ident] = record
+        deletes = _deletions(existing.values(), omission_id)
+
+        active = len(payload["items"])
+        completed = len(payload["completedItems"])
+        locked = _write_state(
+            locked, entityType="SYNC_STATE", schemaVersion=1, syncLeaseUntil=lease if deletes else 0,
+            lastSyncAt=now_iso(), lastSyncId=sync_id, recentSyncs=recent[:8],
+            lastSyncSignature=signature, pendingUpload=None, deletePending=bool(deletes),
+            lastOmissionId=omission_id, lastContent=content,
+            lastGeneratedAt=generated or prior.get("lastGeneratedAt"),
+            activeCount=active, completedCount=completed,
+        )
+        if deletes:
+            _finish_deletions(user_id, locked, deletes)
+    except Exception:
+        # Release the current lease without rolling back an accepted snapshot.
+        # A hard timeout skips this block and the bounded lease expires instead.
+        _write_state(locked, syncLeaseUntil=0,
+                     pendingUpload=locked.get("pendingUpload") if touched else None)
+        raise
+    return response(200, {
+        "syncId": sync_id, "received": active + completed, "active": active, "completed": completed,
+    })
+
+
 def handler(event, _context):
     if event.get("source") == "aws.scheduler" and event.get("detail-type") == "DailySelection":
         return scheduled_daily_handler(event, _context)
@@ -753,61 +1032,9 @@ def handler(event, _context):
     except (ValueError, json.JSONDecodeError, UnicodeDecodeError):
         return response(400, {"error": "invalid_request"})
 
-    partition_key = f"USER#{user_id}"
-    sync_key = {"PK": partition_key, "SK": "SYNC#STATE"}
-    existing = TABLE.get_item(Key=sync_key).get("Item")
-    if existing and existing.get("lastSyncId") == payload["syncId"]:
-        return response(200, {"syncId": payload["syncId"], "idempotent": True})
-
-    synced_at = now_iso()
-    for item in payload.get("completedItems", []):
-        archive_history_event(
-            user_id,
-            "REMINDER_COMPLETED",
-            item.get("modifiedAt") or synced_at,
-            {"reminder": item, "source": "APPLE_REMINDERS"},
-            item["externalId"],
-        )
-    existing_reminders = TABLE.query(
-        KeyConditionExpression=Key("PK").eq(partition_key) & Key("SK").begins_with("REMINDER#")
-    ).get("Items", [])
-    incoming_ids = {item["externalId"] for item in payload["items"]}
-    for record in missing_record_updates(existing_reminders, incoming_ids, synced_at):
-        if record.get("status") == "DELETED":
-            archive_deleted_reminder(user_id, record)
-        TABLE.put_item(Item=record)
-
-    expires_at = int(datetime.now(timezone.utc).timestamp()) + ACTIVE_TTL_SECONDS
-    for item in payload["items"]:
-        TABLE.put_item(Item={
-            "PK": partition_key,
-            "SK": f"REMINDER#{item['externalId']}",
-            "entityType": "REMINDER",
-            "text": item["text"],
-            "status": "COMPLETED" if item["completed"] else "ACTIVE",
-            "createdAt": item.get("createdAt"),
-            "modifiedAt": item.get("modifiedAt"),
-            "dueAt": item.get("dueAt"),
-            "priority": Decimal(str(item.get("priority", 0))),
-            "expiresAt": expires_at,
-            "syncedAt": synced_at,
-            "source": "APPLE_REMINDERS",
-            "schemaVersion": 1,
-        })
-
-    active_count = len(payload["items"])
-    TABLE.put_item(Item={
-        **sync_key,
-        "entityType": "SYNC_STATE",
-        "lastSyncAt": synced_at,
-        "lastSyncId": payload["syncId"],
-        "activeCount": active_count,
-        "completedCount": len(payload["items"]) - active_count,
-        "schemaVersion": 1,
-    })
-    return response(200, {
-        "syncId": payload["syncId"],
-        "received": len(payload["items"]),
-        "active": active_count,
-        "completed": len(payload["items"]) - active_count,
-    })
+    try:
+        return _sync_apple(user_id, payload)
+    except Exception as error:
+        if _is_conditional_write_conflict(error):
+            return response(503, {"error": "sync_in_progress"})
+        raise

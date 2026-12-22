@@ -22,5 +22,10 @@
   "description": "Optional Photon messaging companion for Floating Brain",
   "engines": {
     "node": ">=22.13.0"
+  },
+  "overrides": {
+    "cheerio": {
+      "parse5": "8.1.1"
+    }
   }
 }
