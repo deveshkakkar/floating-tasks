@@ -127,11 +127,30 @@ struct SyncPayloadEncoder {
 
     init() {
         encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
+        encoder.dateEncodingStrategy = .custom { date, encoder in
+            // Preserve the order of edits made in the same second. Keep the
+            // original wire format for whole seconds and other date fields.
+            let fractional = encoder.codingPath.last?.stringValue == "modifiedAt"
+                && date.timeIntervalSince1970.truncatingRemainder(dividingBy: 1) != 0
+            var value = encoder.singleValueContainer()
+            try value.encode(date.formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: fractional)))
+        }
         encoder.outputFormatting = [.sortedKeys]
     }
 
     func encode(_ request: ReminderSyncRequest) throws -> Data {
         try encoder.encode(request)
+    }
+}
+
+extension JSONDecoder {
+    static func reminderResponse() -> JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .custom { field in
+            let text = try field.singleValueContainer().decode(String.self)
+            // Older iOS versions require an exact match for fractional seconds.
+            return try Date.ISO8601FormatStyle(includingFractionalSeconds: text.contains(".")).parse(text)
+        }
+        return decoder
     }
 }

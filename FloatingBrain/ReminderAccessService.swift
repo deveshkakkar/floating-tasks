@@ -10,6 +10,7 @@ struct ReminderListSnapshot: Equatable {
 enum ReminderAccessError: LocalizedError, Equatable {
     case permissionDenied
     case listNotFound
+    case ambiguousList
     case reminderNotFound
     case unavailable
 
@@ -19,6 +20,8 @@ enum ReminderAccessError: LocalizedError, Equatable {
             "Reminders access is required to read the Floating Brain list."
         case .listNotFound:
             "Create a Reminders list named Floating Brain to continue."
+        case .ambiguousList:
+            "More than one Reminders list is named Floating Brain. Use a unique list name before syncing."
         case .reminderNotFound:
             "That reminder is no longer available. Refresh and try again."
         case .unavailable:
@@ -72,12 +75,16 @@ final class EventKitReminderAccessService: ReminderAccessService {
             throw ReminderAccessError.permissionDenied
         }
 
-        guard let list = eventStore.calendars(for: .reminder).first(where: { $0.title == listName }) else {
-            throw ReminderAccessError.listNotFound
-        }
+        let lists = eventStore.calendars(for: .reminder).filter { $0.title == listName }
+        guard let list = lists.first else { throw ReminderAccessError.listNotFound }
+        guard lists.count == 1 else { throw ReminderAccessError.ambiguousList }
 
         let reminders = try await fetchReminders(matching: eventStore.predicateForReminders(in: [list]))
-        return reminders.compactMap(SyncReminder.init)
+        // A partial list would count as missing reminders during cloud reconciliation.
+        return try reminders.map {
+            guard let reminder = SyncReminder(eventKitReminder: $0) else { throw ReminderAccessError.unavailable }
+            return reminder
+        }
     }
 
     func completeReminder(withID externalID: String) async throws {
@@ -94,7 +101,11 @@ final class EventKitReminderAccessService: ReminderAccessService {
     private func fetchReminders(matching predicate: NSPredicate) async throws -> [EKReminder] {
         try await withCheckedThrowingContinuation { continuation in
             eventStore.fetchReminders(matching: predicate) { reminders in
-                continuation.resume(returning: reminders ?? [])
+                guard let reminders else {
+                    continuation.resume(throwing: ReminderAccessError.unavailable)
+                    return
+                }
+                continuation.resume(returning: reminders)
             }
         }
     }

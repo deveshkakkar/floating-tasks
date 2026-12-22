@@ -1,5 +1,6 @@
 import BackgroundTasks
 import AuthenticationServices
+import EventKit
 import SwiftUI
 import UIKit
 
@@ -37,7 +38,8 @@ struct FloatingBrainApp: App {
                 state: initialState,
                 syncService: syncService,
                 signInService: signInService,
-                authenticationSession: authenticationSession
+                authenticationSession: authenticationSession,
+                foregroundSyncDefaults: .standard
             ))
         } else {
             _viewModel = StateObject(wrappedValue: DashboardViewModel(state: initialState, authenticationSession: authenticationSession))
@@ -47,6 +49,9 @@ struct FloatingBrainApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView(viewModel: viewModel)
+                .onReceive(NotificationCenter.default.publisher(for: .EKEventStoreChanged)) { _ in
+                    viewModel.reminderStoreDidChange()
+                }
         }
         .backgroundTask(.appRefresh(BackgroundSyncScheduler.identifier)) {
             BackgroundSyncScheduler.logRunStarted()
@@ -56,6 +61,7 @@ struct FloatingBrainApp: App {
             BackgroundSyncScheduler.schedule()
         }
         .onChange(of: scenePhase, initial: true) { _, phase in
+            viewModel.setForegroundActive(phase == .active)
             if phase == .background {
                 BackgroundSyncScheduler.schedule()
             }

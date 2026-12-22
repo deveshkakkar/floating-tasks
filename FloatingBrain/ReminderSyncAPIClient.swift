@@ -158,20 +158,29 @@ struct ReminderSyncAPIClient: ReminderSyncService {
     }
 
     func sync(reminders: [SyncReminder], listName: String) async -> SyncResult {
+        await sendSnapshot(reminders: reminders, listName: listName) { request in
+            try await session.data(for: request).1
+        }
+    }
+
+    func sendSnapshot(
+        reminders: [SyncReminder],
+        listName: String,
+        send: (URLRequest) async throws -> URLResponse
+    ) async -> SyncResult {
         do {
             guard let tokens = try tokenStore.load() else {
                 throw ReminderSyncAPIError.missingAccessToken
             }
-            var accessToken = tokens.accessToken
+            // A lost response may follow a committed sync. Reuse the exact payload
+            // so retries cannot count as new omissions during reconciliation.
+            var request = try ReminderSyncAPIRequestBuilder(baseURL: baseURL).build(
+                reminders: reminders, listName: listName, accessToken: tokens.accessToken
+            )
             var didRefreshToken = false
             for attempt in 1...retryPolicy.maxAttempts {
                 do {
-                    let request = try ReminderSyncAPIRequestBuilder(baseURL: baseURL).build(
-                        reminders: reminders,
-                        listName: listName,
-                        accessToken: accessToken
-                    )
-                    let (_, response) = try await session.data(for: request)
+                    let response = try await send(request)
                     guard let httpResponse = response as? HTTPURLResponse else {
                         throw ReminderSyncAPIError.invalidResponse
                     }
@@ -185,7 +194,7 @@ struct ReminderSyncAPIClient: ReminderSyncService {
                        let refreshToken = tokens.refreshToken,
                        let tokenRefresher {
                         let refreshedTokens = try await tokenRefresher.refreshAccessToken(using: refreshToken)
-                        accessToken = refreshedTokens.accessToken
+                        request.setValue("Bearer \(refreshedTokens.accessToken)", forHTTPHeaderField: "Authorization")
                         didRefreshToken = true
                         continue
                     }
@@ -317,8 +326,7 @@ struct ReminderSyncAPIClient: ReminderSyncService {
                 throw ReminderSyncAPIError.serverError(statusCode: httpResponse.statusCode)
             }
 
-            let decoder = JSONDecoder()
-            decoder.dateDecodingStrategy = .iso8601
+            let decoder = JSONDecoder.reminderResponse()
             return try decoder.decode(DailySelectionResponse.self, from: data)
         }
     }
@@ -372,8 +380,7 @@ struct ReminderSyncAPIClient: ReminderSyncService {
             }
             guard (200...299).contains(httpResponse.statusCode) else { throw ReminderSyncAPIError.serverError(statusCode: httpResponse.statusCode) }
             struct Response: Decodable { let items: [ArchivedReminder] }
-            let decoder = JSONDecoder()
-            decoder.dateDecodingStrategy = .iso8601
+            let decoder = JSONDecoder.reminderResponse()
             return try decoder.decode(Response.self, from: data).items
         }
     }
@@ -421,8 +428,7 @@ struct ReminderSyncAPIClient: ReminderSyncService {
             let items: [SyncReminder]
             let nextCursor: String?
         }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
+        let decoder = JSONDecoder.reminderResponse()
         let response = try decoder.decode(ActiveReminderResponse.self, from: data)
         return ReminderPage(items: response.items, nextCursor: response.nextCursor)
     }
