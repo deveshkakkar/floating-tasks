@@ -6,7 +6,7 @@ The repository is named `floating-tasks`. It contains working app and backend co
 
 ## What is implemented
 
-- An iOS 17+ SwiftUI app with Apple Reminders access, Cognito sign-in using PKCE, manual sync, Shortcuts integration, and opportunistic background refresh.
+- An iOS 17+ SwiftUI app with Apple Reminders access, Cognito sign-in using PKCE, manual and optional foreground sync, Shortcuts integration, and opportunistic background refresh.
 - A share extension that queues captured text and a widget that displays cached daily tasks.
 - An AWS SAM backend with per-user task storage, daily selections, capture, completion, archive/restore endpoints, and an optional Photon webhook.
 - An optional TypeScript messaging companion and Python modules for a Raspberry Pi reader/cache.
@@ -37,6 +37,14 @@ Use Xcode on macOS with an iOS 17 or newer SDK. Open `FloatingBrain.xcodeproj` a
 5. Create a Reminders list named **Floating Brain**, add a few synthetic tasks, sign in to your deployment, grant Reminders access, and sync.
 
 The native OAuth callback is `floatingbrain://oauth/callback`. Build settings are embedded in the app; they must never contain passwords, client secrets, or access tokens. Background refresh is scheduled by iOS and is not a guaranteed delivery mechanism.
+
+### Optional foreground sync
+
+After signing in and granting Reminders access, turn on **Sync while the app is open** in the sync card. It starts off, and signing out turns it off. Enabling it, returning to the foreground, or receiving an EventKit change while active schedules a read after two quiet seconds. Only the list named **Floating Brain** is read. The app skips uploads that match the last successful upload in this app session. It keeps the comparison digest in memory for up to seven days, then allows a refresh on the next trigger to renew the 30-day cloud expiry. No new timer runs while the app is closed. Retries of one upload reuse its original sync ID and body. After an unsuccessful upload, the next change or foreground entry can retry the latest list. **Sync Now**, Shortcuts, and iOS background refresh remain separate triggers.
+
+This sends the same full snapshot as **Sync Now**, including completed reminder text. A failed fetch, duplicate list name or unreadable reminder stops the upload. A successful empty list counts as a snapshot. The backend can archive an Apple reminder after three syncs omit it. An item still active on the device can become active again in the cloud. Check the source list before enabling this setting. Leaving the foreground or turning off the setting cancels pending reads. An upload already sent may still finish.
+
+Run `ForegroundSyncTests` in Xcode with synthetic data. For an optional device check, use a dedicated development account, edit the list several times, return to the app and verify the counts and sync result. With sync switched off, returning should leave the last sync result unchanged. This feature adds no background entitlement or permission request.
 
 A simulator build check is available without signing:
 

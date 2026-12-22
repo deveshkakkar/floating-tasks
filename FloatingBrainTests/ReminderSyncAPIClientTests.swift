@@ -123,3 +123,72 @@ final class ReminderSyncAPIClientTests: XCTestCase {
         XCTAssertEqual(policy.delay(forRetryNumber: 2), 10)
     }
 }
+
+final class SnapshotRetryTests: XCTestCase {
+    func testTransportRetryAndTokenRefreshReuseOneEncodedSnapshot() async throws {
+        let auth = FixtureTokens()
+        let client = ReminderSyncAPIClient(
+            baseURL: try XCTUnwrap(URL(string: "https://example.invalid")),
+            tokenStore: auth,
+            tokenRefresher: auth,
+            retryPolicy: SyncRetryPolicy(maxAttempts: 4, baseDelayNanoseconds: 0)
+        )
+        var requests: [URLRequest] = []
+        let result = await client.sendSnapshot(reminders: [], listName: "Floating Brain") { request in
+            requests.append(request)
+            if requests.count == 1 { throw URLError(.networkConnectionLost) }
+            let status = requests.count == 2 ? 503 : requests.count == 3 ? 401 : 200
+            return try XCTUnwrap(HTTPURLResponse(url: XCTUnwrap(request.url), statusCode: status,
+                                                httpVersion: nil, headerFields: nil))
+        }
+        guard case .succeeded = result else { return XCTFail("Expected a successful retry") }
+        XCTAssertEqual(requests.count, 4)
+        let body = try XCTUnwrap(requests.first?.httpBody)
+        for request in requests { XCTAssertEqual(request.httpBody, body) }
+        XCTAssertEqual(requests.map { $0.value(forHTTPHeaderField: "Authorization") },
+                       ["Bearer first", "Bearer first", "Bearer first", "Bearer second"])
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let original = try decoder.decode(ReminderSyncRequest.self, from: body)
+        let next = try ReminderSyncAPIRequestBuilder(baseURL: client.baseURL).build(
+            reminders: [], listName: "Floating Brain", accessToken: "first"
+        )
+        let another = try decoder.decode(ReminderSyncRequest.self, from: XCTUnwrap(next.httpBody))
+        XCTAssertNotEqual(original.syncID, another.syncID)
+    }
+
+    func testSameSecondEditsKeepTheirOrderAlongsideWholeSecondTimestamps() throws {
+        let items = [0.125, 0.750].map { fraction in
+            SyncReminder(externalID: "example", text: "Synthetic", completed: false,
+                         createdAt: Date(timeIntervalSince1970: 0),
+                         modifiedAt: Date(timeIntervalSince1970: 42 + fraction), dueAt: nil, priority: 0)
+        }
+        let request = ReminderSyncRequest(syncID: UUID(), generatedAt: Date(timeIntervalSince1970: 42),
+                                          listName: "Floating Brain", items: items)
+        let body = try SyncPayloadEncoder().encode(request)
+        let restored = try JSONDecoder.reminderResponse().decode(ReminderSyncRequest.self, from: body)
+        XCTAssertEqual(restored, request)
+    }
+
+    func testConflictingSnapshotIsNeverRetried() async throws {
+        let client = ReminderSyncAPIClient(baseURL: try XCTUnwrap(URL(string: "https://example.invalid")),
+                                           tokenStore: FixtureTokens())
+        var count = 0
+        let result = await client.sendSnapshot(reminders: [], listName: "Floating Brain") { request in
+            count += 1
+            return try XCTUnwrap(HTTPURLResponse(url: XCTUnwrap(request.url), statusCode: 409,
+                                                httpVersion: nil, headerFields: nil))
+        }
+        guard case .failed = result else { return XCTFail("Expected a conflict") }
+        XCTAssertEqual(count, 1)
+    }
+
+    private struct FixtureTokens: TokenStore, CognitoTokenRefreshing {
+        func load() throws -> AuthTokens? { try AuthTokens(accessToken: "first", refreshToken: "renew") }
+        func refreshAccessToken(using refreshToken: String) async throws -> AuthTokens {
+            try AuthTokens(accessToken: "second")
+        }
+        func save(_ tokens: AuthTokens) throws { XCTFail() }
+        func clear() throws { XCTFail() }
+    }
+}

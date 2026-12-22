@@ -145,6 +145,16 @@ struct ContentView: View {
             .controlSize(.large)
             .disabled(!viewModel.state.canSync || viewModel.isSyncing)
 
+            if viewModel.canOfferForegroundSync {
+                Toggle("Sync while the app is open", isOn: Binding(
+                    get: { viewModel.foregroundSyncEnabled },
+                    set: { viewModel.setForegroundSyncEnabled($0) }
+                ))
+                Text("On return and after edits, send the Floating Brain list and completed reminder text to your cloud. Three syncs missing an Apple reminder can archive it. Background refresh is separate.")
+                    .font(.footnote)
+                    .foregroundStyle(FloatingBrainPalette.inkSecondary)
+            }
+
             if viewModel.state.remindersPermission != .authorized {
                 Button("Allow Reminders Access") {
                     Task { await viewModel.requestReminderAccess() }

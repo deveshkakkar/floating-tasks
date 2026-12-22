@@ -1,4 +1,5 @@
 import Combine
+import CryptoKit
 import Foundation
 import WidgetKit
 
@@ -7,6 +8,7 @@ final class DashboardViewModel: ObservableObject {
     @Published private(set) var state: SyncState
     @Published private(set) var isLoadingReminders = false
     @Published private(set) var isSyncing = false
+    @Published private(set) var foregroundSyncEnabled: Bool
     @Published private(set) var reminderError: String?
     @Published private(set) var authenticationError: String?
     @Published private(set) var dailyTasks: [DailyTask] = []
@@ -25,6 +27,22 @@ final class DashboardViewModel: ObservableObject {
     private let syncService: any ReminderSyncService
     private let signInService: any SignInService
     private let authenticationSession: (any AuthenticationSession)?
+    private static let foregroundKey = "sync.foregroundEnabled"
+    private let foregroundSyncDefaults: UserDefaults?
+    private let debounceNanoseconds: UInt64
+    private var foregroundActive = false
+    private var foregroundPending = false
+    private var revision = 0
+    private var session = 0
+    // Active cloud records expire after 30 days. Allow a refresh on the next
+    // foreground trigger after a week, even if the list has remained unchanged.
+    private static let refreshInterval: TimeInterval = 7 * 24 * 60 * 60
+    private var lastUpload: (digest: SHA256.Digest, date: Date)?
+    private(set) var scheduledForegroundSync: Task<Void, Never>?
+
+    var canOfferForegroundSync: Bool {
+        foregroundSyncDefaults != nil && (state.canSync || foregroundSyncEnabled)
+    }
 
     init(
         state: SyncState = SyncState(),
@@ -32,7 +50,9 @@ final class DashboardViewModel: ObservableObject {
         taskNotificationScheduler: any TaskNotificationScheduling = LocalTaskNotificationScheduler(),
         syncService: any ReminderSyncService = UnconfiguredReminderSyncService(),
         signInService: any SignInService = UnconfiguredSignInService(),
-        authenticationSession: (any AuthenticationSession)? = nil
+        authenticationSession: (any AuthenticationSession)? = nil,
+        foregroundSyncDefaults: UserDefaults? = nil,
+        debounceNanoseconds: UInt64 = 2_000_000_000
     ) {
         self.state = state
         self.reminderService = reminderService
@@ -40,6 +60,55 @@ final class DashboardViewModel: ObservableObject {
         self.syncService = syncService
         self.signInService = signInService
         self.authenticationSession = authenticationSession
+        self.foregroundSyncDefaults = foregroundSyncDefaults
+        self.debounceNanoseconds = debounceNanoseconds
+        foregroundSyncEnabled = state.authentication == .signedIn
+            && foregroundSyncDefaults?.bool(forKey: Self.foregroundKey) == true
+    }
+
+    func setForegroundSyncEnabled(_ enabled: Bool) {
+        guard !enabled || (state.canSync && foregroundSyncDefaults != nil) else { return }
+        foregroundSyncEnabled = enabled
+        foregroundSyncDefaults?.set(enabled, forKey: Self.foregroundKey)
+        if !enabled { lastUpload = nil }
+        scheduleForegroundSync()
+    }
+
+    func setForegroundActive(_ active: Bool) {
+        foregroundActive = active
+        if active { state.remindersPermission = reminderService.authorizationStatus() }
+        scheduleForegroundSync()
+    }
+
+    func reminderStoreDidChange() {
+        guard foregroundActive && foregroundSyncEnabled else { return }
+        scheduleForegroundSync()
+    }
+
+    // EventKit also announces unrelated calendar edits. Debounce the read,
+    // compare the complete list in memory, and retain one change during an upload.
+    private func scheduleForegroundSync() {
+        revision += 1
+        scheduledForegroundSync?.cancel()
+        scheduledForegroundSync = nil
+        foregroundPending = false
+        guard foregroundActive, foregroundSyncEnabled, state.authentication == .signedIn else { return }
+        if isSyncing || isLoadingReminders {
+            foregroundPending = true
+            return
+        }
+        scheduledForegroundSync = Task { [weak self, debounceNanoseconds] in
+            do { try await Task.sleep(nanoseconds: debounceNanoseconds) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            self.scheduledForegroundSync = nil
+            if self.isSyncing || self.isLoadingReminders {
+                self.foregroundPending = true
+                return
+            }
+            self.state.remindersPermission = self.reminderService.authorizationStatus()
+            guard self.state.canSync else { return }
+            await self.sync(automatic: true)
+        }
     }
 
     func refreshReminderStatus() async {
@@ -67,7 +136,10 @@ final class DashboardViewModel: ObservableObject {
         guard !isLoadingReminders else { return }
         isLoadingReminders = true
         reminderError = nil
-        defer { isLoadingReminders = false }
+        defer {
+            isLoadingReminders = false
+            if foregroundPending { scheduleForegroundSync() }
+        }
 
         clearPublishedDailyTasks()
 
@@ -90,6 +162,10 @@ final class DashboardViewModel: ObservableObject {
     }
 
     func syncNow() async {
+        await sync(automatic: false)
+    }
+
+    private func sync(automatic: Bool) async {
         guard !isSyncing else { return }
         guard state.remindersPermission == .authorized else {
             state.result = .failed(message: "Allow Reminders access before syncing.")
@@ -101,12 +177,39 @@ final class DashboardViewModel: ObservableObject {
         }
 
         isSyncing = true
-        defer { isSyncing = false }
+        let startingRevision = revision
+        let startingSession = session
+        defer {
+            isSyncing = false
+            if foregroundPending { scheduleForegroundSync() }
+        }
 
         do {
             let reminders = try await reminderService.readFloatingBrainReminders()
-            state.result = await syncService.sync(reminders: reminders, listName: "Floating Brain")
-            if case .succeeded = state.result {
+            guard startingSession == session, !Task.isCancelled else { return }
+            if automatic {
+                guard startingRevision == revision, foregroundActive, foregroundSyncEnabled else { return }
+                state.remindersPermission = reminderService.authorizationStatus()
+                guard state.canSync else { return }
+                state.selectedListName = "Floating Brain"
+                state.completedReminderCount = reminders.filter(\.completed).count
+                state.activeReminderCount = reminders.count - state.completedReminderCount
+                reminderError = nil
+            }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            let digest = SHA256.hash(data: try encoder.encode(reminders.sorted { $0.externalID < $1.externalID }))
+            if automatic, let lastUpload, digest == lastUpload.digest,
+               (0..<Self.refreshInterval).contains(Date().timeIntervalSince(lastUpload.date)) { return }
+            // A failed response does not prove the server kept our previous snapshot.
+            lastUpload = nil
+            let result = await syncService.sync(reminders: reminders, listName: "Floating Brain")
+            guard startingSession == session else { return }
+            state.result = result
+            if case let .succeeded(date) = result {
+                if foregroundSyncEnabled { lastUpload = (digest, date) }
+                // Only the existing explicit flow may request notification access.
+                guard !automatic else { return }
                 do {
                     let selectedTasks = try await loadDailyTasksFromServer()
                     try? await taskNotificationScheduler.scheduleDailyTaskNotification(for: selectedTasks)
@@ -115,6 +218,7 @@ final class DashboardViewModel: ObservableObject {
                 }
             }
         } catch {
+            guard startingSession == session, !automatic || startingRevision == revision else { return }
             state.result = .failed(message: error.localizedDescription)
         }
     }
@@ -247,6 +351,8 @@ final class DashboardViewModel: ObservableObject {
     }
 
     func signOut() {
+        session += 1
+        setForegroundSyncEnabled(false)
         try? authenticationSession?.signOut()
         state.authentication = .signedOut
         dailyTasks = []
