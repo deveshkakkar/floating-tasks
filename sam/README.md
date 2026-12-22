@@ -43,8 +43,8 @@ Authenticated routes use the Cognito JWT subject to identify the user:
 
 | Method and path | Purpose |
 | --- | --- |
-| `POST /v1/reminders/sync` | Reconcile a snapshot of active Apple reminders |
-| `GET /v1/reminders/active` | Read active tasks |
+| `POST /v1/reminders/sync` | Reconcile a full Apple Reminders snapshot, including explicit completions |
+| `GET /v1/reminders/active` | Read active tasks and the time of the last successful Reminders upload |
 | `GET /v1/reminders/daily` | Read or materialize the day's ordered selection |
 | `GET /v1/reminders/archived` | Read archived reminders |
 | `POST /v1/reminders/complete` | Complete a supported task |
@@ -54,6 +54,76 @@ Authenticated routes use the Cognito JWT subject to identify the user:
 `DailySelectionUserId` is optional. Set it to your Cognito user's `sub` to materialize that user's selection on the scheduler; authenticated reads can create a missed selection on demand.
 
 The optional `POST /v1/photon/webhook` uses webhook signature verification instead of Cognito authorization. To enable it, configure `PhotonUserId`, `PhotonAllowedSender`, and `PhotonWebhookSigningSecret`, and register the endpoint with your own Photon project. Supply the signing secret through a protected deployment process, not shell history, a committed config, or a pull request. The TypeScript companion is a separate process; starting it does not register this webhook.
+
+## Reading current tasks
+
+`GET /v1/reminders/active?limit=50` returns `items`, `nextCursor` and a nullable
+`lastSyncAt` on each page. Older deployments omit this last field. Treat either
+absence or null as unknown. It reports when the server accepted that account's
+last full Apple Reminders upload. It cannot establish whether the device has
+pending edits. Cloud captures, completions and reads do not advance it.
+Keep the time of the API check separate.
+
+Follow the opaque `cursor` until `nextCursor` is null. Filtering happens after
+the underlying query, so even an empty page can have a successor. The page
+size defaults to 25 and is limited to 50 database rows. Each active page checks
+the account's sync state before and after the strongly consistent query. During
+an upload, after an interrupted write, or when the sync revision changes during
+a page read, the API returns HTTP 503. Keep any previous data marked stale and
+retry from page one. An interrupted upload needs a successful device sync to
+make the active view available again. Separate pages do not form one transaction.
+If the sync timestamp changes between pages, discard that pass and retry.
+Use the active route for read-only displays. The daily route may create the
+day's selection.
+
+## Apple reconciliation
+
+Send the whole list in one upload, with a unique `syncId` and the original
+`generatedAt` on retries. The maximum payload is 512 KiB with up to 500 active
+and 500 completed entries. Never split a snapshot across uploads. The response
+counts the validated input, including both groups in `received`. It is not a
+count of all cloud reminders. Duplicate IDs and the reserved `capture:` namespace
+are rejected before processing.
+
+- Explicit completions in `completedItems` or the legacy mixed `items` array
+  are archived before the row becomes completed. The next active query excludes
+  these rows. Unchanged repeats skip the history write. Keep the existing S3
+  archive configured and writable before updating the function.
+- A missing active Apple row becomes eligible for soft deletion on the third
+  distinct omission. The upload stages the count while preserving active status
+  and lifetime. After accepting the snapshot, the server archives each such row
+  before marking it deleted. An interrupted cleanup resumes on the next upload.
+  Seeing an item again clears its counter, including repeated stale completions.
+  Other sources and completed rows never participate in omission counting.
+  A concurrent restore returns HTTP 409 if the observed row has changed.
+- The server rejects older dated uploads and generation times over five minutes
+  ahead. A newer edit may reopen a completion. When edit times tie, completion
+  takes precedence. A late completion can be archived without overwriting a
+  newer edit. The iOS client supplies a generation date and may omit an
+  EventKit modification date. For an undated completion the server keeps a
+  separate boundary based on the snapshot time and the previous edit. Only
+  an explicitly newer modification reopens it. Once the account has submitted
+  a dated upload, an undated snapshot is rejected with HTTP 409.
+- Replaying the same payload under the last ID or one of the preceding eight
+  accepted IDs returns an idempotent acknowledgment. Reusing a tracked ID
+  with a different payload returns a conflict when a signature is available.
+  iOS may generate a new UUID and date on retry. An identical list received
+  during the first 24 hours of a partial upload reuses the original write time
+  so the retry can skip refreshed rows. Matching content with the same generation
+  time is counted once. After acceptance, a new UUID and a new generation time
+  represent a new snapshot. A conditional claim expires after 20 seconds,
+  longer than the current 15-second Lambda timeout. Retry a busy response after
+  the lease expires. Revisit this lease if the timeout changes.
+
+The existing table and versioned archive need no migration. Sync metadata
+and reminder revisions are added on write. The active endpoint protects
+readers from partial uploads. Direct table readers and the existing daily
+selection may still observe individual writes before the new `lastSyncAt` is
+committed. A failure between S3 and DynamoDB writes can leave another object
+version. Large first uploads can exceed the Lambda
+time budget or provisioned capacity. Verify timing with representative data
+on a development stack before release. No change to phone scheduling is
+part of this backend update.
 
 ## Retention and cleanup
 
