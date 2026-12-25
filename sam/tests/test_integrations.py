@@ -67,6 +67,11 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(payload["items"][0]["externalId"], "a")
         self.assertNotIn("PK", payload["items"][0])
 
+    def test_agent_rejects_foreign_cursor(self):
+        event = {"routeKey": "GET /agent/tasks", "queryStringParameters": {"view": "active", "cursor": "eyJQSyI6IlVTRVIjb3RoZXIiLCJTSyI6IlJFTUlOREVSI2EifQ"},
+                 "requestContext": {"authorizer": {"lambda": {"owner": "owner", "scopes": "tasks:read"}}}}
+        self.assertEqual(mod.agent_handler(event, None)["statusCode"], 400)
+
 
 if __name__ == "__main__":
     unittest.main()

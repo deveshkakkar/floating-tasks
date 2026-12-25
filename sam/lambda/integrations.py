@@ -171,7 +171,13 @@ def agent_handler(event, _context):
     if Key:
         kwargs["KeyConditionExpression"] = Key("PK").eq(f"USER#{owner}") & Key("SK").begins_with("REMINDER#")
     if start:
-        kwargs["ExclusiveStartKey"] = json.loads(base64.urlsafe_b64decode(start + "=="))
+        try:
+            decoded = json.loads(base64.urlsafe_b64decode(start + "=="))
+        except (ValueError, json.JSONDecodeError):
+            return response(400, {"error": "invalid_cursor"})
+        if decoded.get("PK") != f"USER#{owner}" or not decoded.get("SK", "").startswith("REMINDER#"):
+            return response(400, {"error": "invalid_cursor"})
+        kwargs["ExclusiveStartKey"] = decoded
     result = TABLE.query(**kwargs)
     items = [{"externalId": x["SK"].removeprefix("REMINDER#"), "text": x.get("text"), "status": x.get("status"), "source": x.get("source"), "dueAt": x.get("dueAt"), "modifiedAt": x.get("modifiedAt")} for x in result.get("Items", []) if x.get("status") == "ACTIVE"]
     last = result.get("LastEvaluatedKey")
