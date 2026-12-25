@@ -156,6 +156,14 @@ Resources:
               audience:
                 - !Ref FloatingBrainUserPoolClient
             IdentitySource: "$request.header.Authorization"
+          AgentAuthorizer:
+            FunctionArn: !GetAtt AgentAuthorizerFunction.Arn
+            AuthorizerPayloadFormatVersion: '2.0'
+            EnableSimpleResponses: true
+            EnableFunctionDefaultPermissions: true
+            Identity:
+              Headers:
+                - Authorization
 
   SyncFunction:
     Type: AWS::Serverless::Function
@@ -240,6 +248,56 @@ Resources:
             ApiId: !Ref FloatingBrainHttpApi
             Path: /photon/webhook
             Method: POST
+
+        Integrations:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FloatingBrainHttpApi
+            Path: /integrations
+            Method: ANY
+            Auth:
+              Authorizer: CognitoAuthorizer
+        IntegrationRevoke:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FloatingBrainHttpApi
+            Path: /integrations/revoke
+            Method: POST
+            Auth:
+              Authorizer: CognitoAuthorizer
+
+  AgentFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: lambda/
+      Handler: integrations.agent_handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:Query
+              Resource: !GetAtt FloatingBrainTable.Arn
+      Events:
+        AgentTasks:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FloatingBrainHttpApi
+            Path: /agent/tasks
+            Method: GET
+            Auth:
+              Authorizer: AgentAuthorizer
+
+  AgentAuthorizerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: lambda/
+      Handler: integrations.entrypoint
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:GetItem
+              Resource: !GetAtt FloatingBrainTable.Arn
 
   DailySelectionScheduleRole:
     Type: AWS::IAM::Role

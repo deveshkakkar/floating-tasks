@@ -51,6 +51,16 @@ Authenticated routes use the Cognito JWT subject to identify the user:
 | `POST /v1/reminders/restore` | Restore a supported archived reminder |
 | `POST /v1/items/capture` | Capture text from the app |
 
+Agent dashboard access uses separate scoped bearer tokens. Create and revoke
+them from the signed-in owner routes `POST /v1/integrations` and
+`POST /v1/integrations/revoke`. The create response contains the token once.
+Store it only on a trusted dashboard server. Tokens are hashed in DynamoDB,
+expire automatically, record `lastUsedAt`, and can have `tasks:read` or
+`suggestions:write` scope. The read-only dashboard route is
+`GET /v1/agent/tasks?view=active|daily&limit=25&cursor=...`. It never creates a
+daily selection. A revoked, expired or malformed token is rejected by the API
+authorizer before the handler runs.
+
 `DailySelectionUserId` is optional. Set it to your Cognito user's `sub` to materialize that user's selection on the scheduler; authenticated reads can create a missed selection on demand.
 
 The optional `POST /v1/photon/webhook` uses webhook signature verification instead of Cognito authorization. To enable it, configure `PhotonUserId`, `PhotonAllowedSender`, and `PhotonWebhookSigningSecret`, and register the endpoint with your own Photon project. Supply the signing secret through a protected deployment process, not shell history, a committed config, or a pull request. The TypeScript companion is a separate process; starting it does not register this webhook.
