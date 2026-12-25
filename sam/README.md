@@ -155,3 +155,18 @@ Example response with fictional data
 ```
 
 Follow the active-feed cursor even on empty pages. If the server returns 503 during a sync, keep the last successful result and retry from page one. For the daily feed, use `?view=daily` without a cursor. An empty result can mean the phone or scheduler has yet to create the selection. The feed never generates one. Display the date, generation time and ordered slots, and record the dashboard's last successful read separately. The authorizer checks the owner record on every call and records last use. API Gateway can return 403 for invalid credentials as well as missing permissions.
+
+## Submit a suggestion
+
+Give the writer only `suggestions:write`. Generate one unique idempotency key per proposal and keep it unchanged on retries. A successful call returns HTTP 201 and the same ID on replay. A changed proposal using that key returns 409. The credential determines the agent name and owner.
+
+```http
+POST /v1/agent/suggestions HTTP/1.1
+Authorization: Bearer <server-held-token>
+Content-Type: application/json
+Idempotency-Key: print-order-42
+
+{"title":"Pick up the framed print","rationale":"The print shop confirmed it is ready."}
+```
+
+Titles and optional rationales are plain text, at most 500 characters each. Pending items stay out of active and daily feeds. Only an owner can decide what enters All Tasks.

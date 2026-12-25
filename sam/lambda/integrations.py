@@ -151,7 +151,7 @@ def authorizer(event, _context):
             return {"isAuthorized": False}
         raise
     return {"isAuthorized": True, "context": {
-        "owner": owner, "scopes": ",".join(item["scopes"]), "integrationId": ident,
+        "owner": owner, "scopes": ",".join(item["scopes"]), "integrationId": ident, "agentName": item["name"],
     }}
 
 

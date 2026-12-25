@@ -144,6 +144,9 @@ Resources:
     Properties:
       StageName: v1
       RouteSettings:
+        "POST /agent/suggestions":
+          ThrottlingRateLimit: 1
+          ThrottlingBurstLimit: 3
         "GET /agent/tasks":
           ThrottlingBurstLimit: 20
           ThrottlingRateLimit: 10
@@ -308,6 +311,28 @@ Resources:
             ApiId: !Ref FloatingBrainHttpApi
             Path: /agent/tasks
             Method: GET
+            Auth:
+              Authorizer: AgentAuthorizer
+
+  SuggestionFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: lambda/
+      Handler: suggestions.submit
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:PutItem
+              Resource: !GetAtt FloatingBrainTable.Arn
+      Events:
+        Submit:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FloatingBrainHttpApi
+            Path: /agent/suggestions
+            Method: POST
             Auth:
               Authorizer: AgentAuthorizer
 
