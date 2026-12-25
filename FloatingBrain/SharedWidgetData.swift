@@ -78,6 +78,8 @@ struct DailySnapshot: Codable {
     let selectionDate: String
     let updatedAt: Date
     var tasks: [DailyTask]
+    // Only local completions that the server has not yet acknowledged survive a stale read.
+    var pendingCompletions: Set<String>? = nil
 }
 
 final class WidgetTaskStore {

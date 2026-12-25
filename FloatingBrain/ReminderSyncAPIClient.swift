@@ -105,6 +105,7 @@ private struct CaptureRequest: Encodable {
 
 enum ReminderSyncAPIError: LocalizedError, Equatable {
     case missingAccessToken
+    case completeInAppleReminders
     case invalidResponse
     case serverError(statusCode: Int)
     case transport(String)
@@ -115,13 +116,15 @@ enum ReminderSyncAPIError: LocalizedError, Equatable {
             true
         case let .serverError(statusCode):
             statusCode == 408 || statusCode == 409 || statusCode == 429 || (500...599).contains(statusCode)
-        case .missingAccessToken:
+        case .missingAccessToken, .completeInAppleReminders:
             false
         }
     }
 
     var errorDescription: String? {
         switch self {
+        case .completeInAppleReminders:
+            "Complete this task in Apple Reminders."
         case .missingAccessToken:
             "Sign in before syncing."
         case .invalidResponse:
@@ -420,13 +423,18 @@ struct ReminderSyncAPIClient: ReminderSyncService {
         var didRefreshToken = false
         while true {
             let request = try ReminderSyncAPIRequestBuilder(baseURL: baseURL).buildCompleteRequest(externalID: externalID, accessToken: accessToken)
-            let (_, response) = try await session.data(for: request)
+            let (data, response) = try await session.data(for: request)
             guard let httpResponse = response as? HTTPURLResponse else { throw ReminderSyncAPIError.invalidResponse }
             if httpResponse.statusCode == 401, !didRefreshToken, let refreshToken = tokens.refreshToken, let refreshCoordinator {
                 let refreshedTokens = try await refreshCoordinator.refresh(using: refreshToken)
                 accessToken = refreshedTokens.accessToken
                 didRefreshToken = true
                 continue
+            }
+            if httpResponse.statusCode == 409,
+               let payload = try? JSONDecoder().decode([String: String].self, from: data),
+               payload["error"] == "complete_in_apple_reminders" {
+                throw ReminderSyncAPIError.completeInAppleReminders
             }
             guard (200...299).contains(httpResponse.statusCode) else { throw ReminderSyncAPIError.serverError(statusCode: httpResponse.statusCode) }
             return

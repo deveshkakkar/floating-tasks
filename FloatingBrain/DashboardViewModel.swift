@@ -412,7 +412,7 @@ final class DashboardViewModel: ObservableObject {
             } else {
                 do {
                     try await syncService.completeReminder(withID: id)
-                } catch ReminderSyncAPIError.serverError(409) where source == nil {
+                } catch ReminderSyncAPIError.completeInAppleReminders where source == nil {
                     // Legacy selections omit origin. The completion endpoint rejects Apple IDs.
                     guard current == session else { return }
                     try await reminderService.completeReminder(withID: id)
@@ -424,6 +424,7 @@ final class DashboardViewModel: ObservableObject {
             }
             if var updated = snapshot, let index = updated.tasks.firstIndex(where: { $0.id == id }) {
                 updated.tasks[index].completed = true
+                updated.pendingCompletions = (updated.pendingCompletions ?? []).union([id])
                 publish(updated)
             }
         } catch {
@@ -578,15 +579,20 @@ final class DashboardViewModel: ObservableObject {
     }
 
     private func applySelection(_ selection: DailySelectionResponse) -> [SyncReminder] {
+        let sameDay = snapshot?.selectionDate == selection.date
+        var pending = sameDay ? snapshot?.pendingCompletions ?? [] : []
         let checked = Set(dailyTasks.filter(\.completed).map(\.id))
-        let reminders = selection.items.sorted { $0.slot < $1.slot }.map { $0.reminder }
-        let tasks = reminders.map {
-            DailyTask(id: $0.id, text: $0.text, priority: $0.priority,
-                      completed: $0.completed || (snapshot?.selectionDate == selection.date && checked.contains($0.id)),
-                      source: $0.source)
+        let slots = selection.items.sorted { $0.slot < $1.slot }
+        pending.formIntersection(slots.map(\.externalID))
+        let tasks = slots.map { slot in
+            if slot.completed == true { pending.remove(slot.externalID) }
+            let completed = slot.completed ?? (sameDay && checked.contains(slot.externalID))
+            return DailyTask(id: slot.externalID, text: slot.text, priority: slot.priority,
+                             completed: completed || pending.contains(slot.externalID), source: slot.source)
         }
-        publish(DailySnapshot(sessionID: sessionID, selectionDate: selection.date, updatedAt: Date(), tasks: tasks))
-        return reminders.filter { reminder in tasks.contains { $0.id == reminder.id && !$0.completed } }
+        publish(DailySnapshot(sessionID: sessionID, selectionDate: selection.date, updatedAt: Date(),
+                              tasks: tasks, pendingCompletions: pending))
+        return zip(slots, tasks).compactMap { slot, task in task.completed ? nil : slot.reminder }
     }
 
     private func publish(_ value: DailySnapshot?) {

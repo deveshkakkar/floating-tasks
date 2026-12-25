@@ -293,7 +293,11 @@ private final class ForegroundSyncSpy: ReminderSyncService, OwnerAPI {
     func fetchArchivedReminders() async throws -> [ArchivedReminder] { [] }
     func checkBackend() async -> BackendDiagnostics { .notChecked }
     func restoreReminder(withID externalID: String) async throws { XCTFail() }
-    func completeReminder(withID externalID: String) async throws { completed.append(externalID) }
+    var completionError: ReminderSyncAPIError?
+    func completeReminder(withID externalID: String) async throws {
+        if let completionError { throw completionError }
+        completed.append(externalID)
+    }
     var reads = 0
     var failRead = false
     var failSave = false
@@ -366,6 +370,56 @@ final class CloudDashboardTests: XCTestCase {
         cloud.daily = { [next = selection(date: "2026-12-25")] in next }
         await vm.refreshReminderStatus()
         XCTAssertEqual(vm.dailyTasks.map(\.completed), [false, false])
+    }
+
+    func testOnlyExplicitAppleResponseCanRouteLegacyTaskToEventKit() async {
+        let vm = model()
+        let task = DailyTask(id: "legacy", text: "Task")
+        cloud.completionError = .serverError(statusCode: 409)
+        await vm.completeDailyTask(task)
+        XCTAssertTrue(apple.completed.isEmpty)
+        XCTAssertNotNil(vm.completionErrors[task.id])
+        cloud.completionError = .completeInAppleReminders
+        await vm.completeDailyTask(task)
+        XCTAssertEqual(apple.completed, [task.id])
+        XCTAssertNil(vm.completionErrors[task.id])
+    }
+
+    func testAcknowledgedCompletionCanReopenWithoutChangingDailyOrder() async throws {
+        let initial = selection()
+        let vm = model()
+        cloud.daily = { initial }
+        await vm.refreshReminderStatus()
+        await vm.completeDailyTask(try XCTUnwrap(vm.dailyTasks.first))
+        let relaunched = model()
+        await relaunched.refreshReminderStatus()
+        XCTAssertEqual(relaunched.dailyTasks.first?.completed, true, "Still waiting for acknowledgement")
+        let done = DailySelectionItem(slot: 1, source: "SHARE_EXTENSION", completed: true,
+                                      externalID: "one", text: "Cloud", priority: 0)
+        cloud.daily = { DailySelectionResponse(date: initial.date, generatedAt: Date(),
+                                                items: [done, initial.items[1]]) }
+        await relaunched.refreshReminderStatus()
+        XCTAssertEqual(store.snapshot?.pendingCompletions, [])
+        cloud.daily = { initial }
+        await relaunched.refreshReminderStatus()
+        XCTAssertEqual(relaunched.dailyTasks.map(\.id), ["one", "two"])
+        XCTAssertEqual(relaunched.dailyTasks.map(\.completed), [false, false])
+        XCTAssertEqual(store.snapshot?.tasks, relaunched.dailyTasks)
+    }
+
+    func testEmptySelectionReplacesCachedTasksAfterSuccessfulReadOnly() async {
+        let initial = selection()
+        cloud.daily = { initial }
+        let vm = model()
+        await vm.refreshReminderStatus()
+        cloud.daily = { throw URLError(.notConnectedToInternet) }
+        await vm.refreshReminderStatus()
+        XCTAssertEqual(store.snapshot?.tasks.count, 2)
+        cloud.daily = { DailySelectionResponse(date: initial.date, generatedAt: Date(), items: []) }
+        await vm.refreshReminderStatus()
+        XCTAssertEqual(store.snapshot?.tasks, [])
+        XCTAssertTrue(vm.dailyTasks.isEmpty)
+        XCTAssertNil(vm.reminderError)
     }
 
     func testDifferentSessionAndLateFetchCannotExposeSnapshot() async {
