@@ -291,13 +291,68 @@ def ensure_daily_selection(user_id, date_key=None, generated_at=None, table=None
         return table.get_item(Key=key)["Item"]
 
 
+def edit_daily_handler(event, _context):
+    owner = user_id_from_event(event)
+    if not owner:
+        return response(401, {"error": "unauthorized"})
+    try:
+        body = parse_json_object(event)
+        ids = body["ids"]
+        if not isinstance(ids, list) or not 1 <= len(ids) <= 3:
+            raise ValueError()
+        for identifier in ids:
+            validate_identifier(identifier)
+        if len(set(ids)) != len(ids) or not isinstance(body["previousIds"], list):
+            raise ValueError()
+    except (ValueError, TypeError, KeyError):
+        return response(400, {"error": "invalid_selection"})
+
+    date = selection_date()
+    if body.get("date") != date:
+        return response(409, {"error": "day_changed"})
+    pk = f"USER#{owner}"
+    key = {"PK": pk, "SK": f"DAILY#{date}"}
+    current = TABLE.get_item(Key=key, ConsistentRead=True).get("Item")
+    if not current:
+        return response(409, {"error": "selection_missing"})
+    previous = [slot["externalId"] for slot in current["items"]]
+    if previous != body["previousIds"]:
+        if previous == ids:
+            return _daily_response(current, pk)
+        return response(409, {"error": "selection_changed"})
+
+    slots = []
+    for index, identifier in enumerate(ids, 1):
+        task = TABLE.get_item(Key={"PK": pk, "SK": f"REMINDER#{identifier}"}, ConsistentRead=True).get("Item")
+        if not task or not (task.get("status") == "ACTIVE" or
+                            (identifier in previous and task.get("status") == "COMPLETED")):
+            return response(409, {"error": "task_unavailable"})
+        slot = {"slot": index, "externalId": identifier, "text": task["text"], "priority": task.get("priority", 0)}
+        if task.get("source"):
+            slot["source"] = task["source"]
+        slots.append(slot)
+    updated = dict(current, items=slots, generatedAt=now_iso())
+    try:
+        TABLE.put_item(Item=updated, ConditionExpression="generatedAt = :previous",
+                       ExpressionAttributeValues={":previous": current["generatedAt"]})
+    except Exception as error:
+        if _is_conditional_write_conflict(error):
+            return response(409, {"error": "selection_changed"})
+        raise
+    return _daily_response(updated, pk)
+
+
 def daily_handler(event, _context):
     user_id = user_id_from_event(event)
     if not user_id:
         return response(401, {"error": "unauthorized"})
 
     item = ensure_daily_selection(user_id)
-    response_items = _current_daily_items(item, TABLE, f"USER#{user_id}")
+    return _daily_response(item, f"USER#{user_id}")
+
+
+def _daily_response(item, pk):
+    response_items = _current_daily_items(item, TABLE, pk)
     return response(200, {
         "date": item["selectionDate"],
         "generatedAt": item["generatedAt"],
@@ -1070,6 +1125,8 @@ def handler(event, _context):
     route = event.get("routeKey") or event.get("rawPath") or ""
     if route in {"POST /photon/webhook", "/photon/webhook"}:
         return photon_webhook_handler(event, _context)
+    if route == "POST /reminders/daily":
+        return edit_daily_handler(event, _context)
     if route in {"GET /reminders/daily", "/reminders/daily"}:
         return daily_handler(event, _context)
     if route in {"GET /reminders/active", "/reminders/active"}:

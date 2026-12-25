@@ -244,6 +244,14 @@ Resources:
             Method: GET
             Auth:
               Authorizer: CognitoAuthorizer
+        EditDaily:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FloatingBrainHttpApi
+            Path: /reminders/daily
+            Method: POST
+            Auth:
+              Authorizer: CognitoAuthorizer
         Capture:
           Type: HttpApi
           Properties:
