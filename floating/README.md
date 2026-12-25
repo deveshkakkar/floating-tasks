@@ -4,9 +4,10 @@ This optional TypeScript process connects a Spectrum/Photon iMessage provider to
 
 ## Local checks
 
-Use Node.js 22.13+ and run from this directory:
+Use Node.js 22.13+ and run from this directory. With nvm installed, `nvm use` selects the repository's Node 24 runtime (run `nvm install` first if it is not installed):
 
 ```bash
+nvm use
 npm ci
 npm run typecheck
 npm test
