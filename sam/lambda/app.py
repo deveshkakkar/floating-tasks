@@ -351,8 +351,11 @@ def active_handler(event, _context):
     if not user_id:
         return response(401, {"error": "unauthorized"})
 
+    return active_page(user_id, event.get("queryStringParameters") or {}, TABLE)
+
+
+def active_page(user_id, query_parameters, table, *, for_agent=False):
     partition_key = f"USER#{user_id}"
-    query_parameters = event.get("queryStringParameters") or {}
     try:
         limit = min(max(int(query_parameters.get("limit", 25)), 1), MAX_ACTIVE_PAGE_SIZE)
     except (TypeError, ValueError):
@@ -371,7 +374,7 @@ def active_handler(event, _context):
         query["ExclusiveStartKey"] = cursor
 
     state_key = {"PK": partition_key, "SK": "SYNC#STATE"}
-    state = TABLE.get_item(Key=state_key, ConsistentRead=True).get("Item", {})
+    state = table.get_item(Key=state_key, ConsistentRead=True).get("Item", {})
     if state.get("syncLeaseUntil") or state.get("pendingUpload") or state.get("deletePending"):
         return response(503, {"error": "sync_in_progress"})
     # This is the last accepted full snapshot, not the time of the page read.
@@ -380,12 +383,17 @@ def active_handler(event, _context):
         validate_timestamp(last_sync)
     except ValueError:
         last_sync = None
-    result = TABLE.query(**query)
-    if TABLE.get_item(Key=state_key, ConsistentRead=True).get("Item", {}) != state:
+    result = table.query(**query)
+    if table.get_item(Key=state_key, ConsistentRead=True).get("Item", {}) != state:
         return response(503, {"error": "sync_in_progress"})
     next_cursor = encode_cursor(result.get("LastEvaluatedKey"))
+    items = active_reminder_items(result.get("Items", []))
+    if for_agent:
+        for item in items:
+            item["status"] = "ACTIVE"
     return response(200, {
-        "items": active_reminder_items(result.get("Items", [])),
+        **({"view": "active"} if for_agent else {}),
+        "items": items,
         "nextCursor": next_cursor,
         "lastSyncAt": last_sync,
     })

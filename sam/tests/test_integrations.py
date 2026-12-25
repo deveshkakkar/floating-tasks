@@ -1,14 +1,16 @@
 import importlib.util
 import json
 import pathlib
+import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 
 path = pathlib.Path(__file__).parents[1] / "lambda" / "integrations.py"
 spec = importlib.util.spec_from_file_location("integrations", path)
 mod = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mod)
+with patch.object(sys, "path", [str(path.parent)] + sys.path):
+    spec.loader.exec_module(mod)
 
 
 class Table:
@@ -18,11 +20,18 @@ class Table:
     def put_item(self, Item, **kwargs):
         self.items[(Item["PK"], Item["SK"])] = dict(Item)
 
-    def get_item(self, Key):
-        return {"Item": self.items.get((Key["PK"], Key["SK"]))}
+    def get_item(self, Key, ConsistentRead):
+        assert ConsistentRead
+        item = self.items.get((Key["PK"], Key["SK"]))
+        return {"Item": item} if item else {}
 
     def update_item(self, Key, **kwargs):
-        self.items[(Key["PK"], Key["SK"])].update({"status": kwargs["ExpressionAttributeValues"][":status"]})
+        values = kwargs["ExpressionAttributeValues"]
+        row = self.items[(Key["PK"], Key["SK"])]
+        if ":status" in values:
+            row["status"] = values[":status"]
+        else:
+            row["lastUsedAt"] = values[":at"]
 
     def query(self, **kwargs):
         return {"Items": [x for x in self.items.values() if x.get("PK") == "USER#owner"]}
@@ -37,6 +46,9 @@ class IntegrationTests(unittest.TestCase):
     def setUp(self):
         self.table = Table()
         mod.TABLE = self.table
+        key = patch.object(mod.app, "Key", MagicMock())
+        key.start()
+        self.addCleanup(key.stop)
 
     def test_issue_token_once_list_and_revoke_without_secret(self):
         created = mod.integration_handler(cognito_event(body={"name": "Dashboard", "scopes": ["tasks:read"], "expiresInDays": 2}), None)
@@ -66,6 +78,38 @@ class IntegrationTests(unittest.TestCase):
         payload = json.loads(result["body"])
         self.assertEqual(payload["items"][0]["externalId"], "a")
         self.assertNotIn("PK", payload["items"][0])
+
+    def test_wrong_scope_expiry_and_cross_owner_revocation(self):
+        created = mod.integration_handler(cognito_event(body={"name": "Writer", "scopes": ["suggestions:write"]}), None)
+        body = json.loads(created["body"])
+        identity = {"identitySource": ["Bearer " + body["token"]]}
+        auth = mod.authorizer(identity, None)
+        self.assertTrue(auth["isAuthorized"])
+        event = {"requestContext": {"authorizer": {"lambda": auth["context"]}}}
+        self.assertEqual(mod.agent_handler(event, None)["statusCode"], 403)
+        revoke = cognito_event(path="/integrations/revoke", body={"id": body["id"]})
+        revoke["requestContext"]["authorizer"]["jwt"]["claims"]["sub"] = "other"
+        self.assertEqual(mod.integration_handler(revoke, None)["statusCode"], 404)
+        record = self.table.items[("USER#owner", "INTEGRATION#" + body["id"])]
+        self.assertIn("lastUsedAt", record)
+        self.assertEqual(record["status"], "ACTIVE")
+        record["expiresAt"] = 1
+        self.assertFalse(mod.authorizer(identity, None)["isAuthorized"])
+
+    def test_daily_reads_never_select_tasks_and_keep_completion(self):
+        event = {"queryStringParameters": {"view": "daily"},
+                 "requestContext": {"authorizer": {"lambda": {"owner": "owner", "scopes": "tasks:read"}}}}
+        result = json.loads(mod.agent_handler(event, None)["body"])
+        self.assertEqual(result["items"], [])
+        self.assertEqual(self.table.items, {})
+        self.table.items[("USER#owner", "DAILY#" + result["date"])] = {
+            "items": [{"externalId": "one", "slot": 1, "text": "Task"}]}
+        self.table.items[("USER#owner", "REMINDER#one")] = {"source": "PHOTON", "status": "COMPLETED"}
+        item = json.loads(mod.agent_handler(event, None)["body"])["items"][0]
+        self.assertTrue(item["completed"])
+        self.assertEqual(item["status"], "COMPLETED")
+        event["queryStringParameters"]["cursor"] = "unexpected"
+        self.assertEqual(mod.agent_handler(event, None)["statusCode"], 400)
 
     def test_agent_rejects_foreign_cursor(self):
         event = {"routeKey": "GET /agent/tasks", "queryStringParameters": {"view": "active", "cursor": "eyJQSyI6IlVTRVIjb3RoZXIiLCJTSyI6IlJFTUlOREVSI2EifQ"},

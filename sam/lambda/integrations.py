@@ -2,29 +2,21 @@
 import base64
 import hashlib
 import json
-import os
 import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
 
-try:
-    import boto3
-    from boto3.dynamodb.conditions import Key
-except ModuleNotFoundError:
-    boto3 = None
-    Key = None
+import app
 
-TABLE = boto3.resource("dynamodb").Table(os.environ["TABLE_NAME"]) if boto3 else None
+TABLE = app.TABLE
 MAX_NAME = 100
 SCOPES = {"tasks:read", "suggestions:write"}
 
 
-def _json(value):
-    return json.dumps(value, separators=(",", ":"), default=str)
-
-
 def response(status, body):
-    return {"statusCode": status, "headers": {"content-type": "application/json"}, "body": _json(body)}
+    result = app.response(status, body)
+    result["headers"]["cache-control"] = "no-store"
+    return result
 
 
 def _user(event):
@@ -54,10 +46,8 @@ def _digest(token):
 
 
 def _safe(item):
-    value = {k: v for k, v in item.items() if k not in {"tokenDigest", "secret", "PK", "SK", "expiresAt"}}
-    if "expiresAtIso" in item:
-        value["expiresAt"] = item["expiresAtIso"]
-    return value
+    fields = ("id", "name", "scopes", "status", "createdAt", "lastUsedAt", "revokedAt")
+    return {**{k: item[k] for k in fields if k in item}, "expiresAt": item["expiresAtIso"]}
 
 
 def integration_handler(event, _context):
@@ -68,32 +58,28 @@ def integration_handler(event, _context):
     path = event.get("rawPath", "")
     try:
         if method == "GET":
-            if Key:
-                result = TABLE.query(KeyConditionExpression=Key("PK").eq(f"USER#{owner}") & Key("SK").begins_with("INTEGRATION#"))
-            else:
-                result = TABLE.query()
+            result = TABLE.query(
+                KeyConditionExpression="PK = :pk AND begins_with(SK, :prefix)",
+                ExpressionAttributeValues={":pk": f"USER#{owner}", ":prefix": "INTEGRATION#"},
+                ConsistentRead=True,
+            )
             now = int(_now().timestamp())
             items = []
             for x in result.get("Items", []):
                 if x.get("expiresAt", 0) <= now and x.get("status") == "ACTIVE":
-                    x = dict(x); x["status"] = "EXPIRED"
+                    x = dict(x, status="EXPIRED")
                 items.append(_safe(x))
             return response(200, {"items": items})
         body = _body(event)
-        ident = path.rsplit("/", 1)[-1] if path.endswith("/revoke") else None
-        if method == "POST" and ident == "revoke":
+        if method == "POST" and path.endswith("/revoke"):
             integration_id = body.get("id")
             if not isinstance(integration_id, str) or not integration_id:
                 return response(400, {"error": "invalid_id"})
             key = {"PK": f"USER#{owner}", "SK": f"INTEGRATION#{integration_id}"}
-            found = TABLE.get_item(Key=key).get("Item")
+            found = TABLE.get_item(Key=key, ConsistentRead=True).get("Item")
             if not found:
                 return response(404, {"error": "integration_not_found"})
             TABLE.update_item(Key=key, UpdateExpression="SET #status = :status, revokedAt = :at",
-                              ExpressionAttributeNames={"#status": "status"},
-                              ExpressionAttributeValues={":status": "REVOKED", ":at": _iso(_now())})
-            TABLE.update_item(Key={"PK": f"INTEGRATION#{integration_id}", "SK": "META"},
-                              UpdateExpression="SET #status = :status, revokedAt = :at",
                               ExpressionAttributeNames={"#status": "status"},
                               ExpressionAttributeValues={":status": "REVOKED", ":at": _iso(_now())})
             return response(200, {"revoked": True, "id": integration_id})
@@ -104,23 +90,23 @@ def integration_handler(event, _context):
         days = body.get("expiresInDays", 365)
         if not isinstance(name, str) or not name.strip() or len(name) > MAX_NAME:
             return response(400, {"error": "invalid_name"})
-        if not isinstance(scopes, list) or not scopes or not set(scopes).issubset(SCOPES):
+        if not isinstance(scopes, list) or not scopes or not all(isinstance(scope, str) and scope in SCOPES for scope in scopes):
             return response(400, {"error": "invalid_scopes"})
         if type(days) is not int or not 1 <= days <= 3650:
             return response(400, {"error": "invalid_expiry"})
         integration_id = uuid.uuid4().hex
         token = f"fb_{integration_id}_{secrets.token_urlsafe(32)}"
-        now = _now(); expires = now + timedelta(days=days)
+        now = _now()
+        expires = now + timedelta(days=days)
         item = {"PK": f"USER#{owner}", "SK": f"INTEGRATION#{integration_id}", "entityType": "INTEGRATION",
                 "id": integration_id, "name": name.strip(), "scopes": scopes, "status": "ACTIVE",
                 "tokenDigest": _digest(token), "createdAt": _iso(now), "expiresAt": int(expires.timestamp()), "expiresAtIso": _iso(expires)}
         TABLE.put_item(Item=item, ConditionExpression="attribute_not_exists(PK)")
         TABLE.put_item(Item={"PK": f"INTEGRATION#{integration_id}", "SK": "META", "entityType": "INTEGRATION_INDEX",
-                             "id": integration_id, "owner": owner, "scopes": scopes, "status": "ACTIVE",
-                             "tokenDigest": item["tokenDigest"], "expiresAt": item["expiresAt"]},
+                             "owner": owner, "expiresAt": item["expiresAt"]},
                        ConditionExpression="attribute_not_exists(PK)")
         return response(201, {"id": integration_id, "name": name.strip(), "scopes": scopes, "expiresAt": _iso(expires), "token": token})
-    except (ValueError, json.JSONDecodeError):
+    except (ValueError, TypeError):
         return response(400, {"error": "invalid_request"})
 
 
@@ -140,21 +126,39 @@ def authorizer(event, _context):
     if len(parts) != 3 or parts[0] != "fb":
         return {"isAuthorized": False}
     ident = parts[1]
-    item = TABLE.get_item(Key={"PK": f"INTEGRATION#{ident}", "SK": "META"}).get("Item")
-    now = int(_now().timestamp())
-    if not item or item.get("status") != "ACTIVE" or item.get("expiresAt", 0) <= now or not secrets.compare_digest(item.get("tokenDigest", ""), _digest(token)):
+    if len(ident) != 32 or len(token) != 79 or not token.isascii():
+        return {"isAuthorized": False}
+    # Only the owner's row grants access. The lookup row never carries permissions.
+    lookup = TABLE.get_item(Key={"PK": f"INTEGRATION#{ident}", "SK": "META"}, ConsistentRead=True).get("Item")
+    if not lookup:
+        return {"isAuthorized": False}
+    owner = lookup["owner"]
+    key = {"PK": f"USER#{owner}", "SK": f"INTEGRATION#{ident}"}
+    item = TABLE.get_item(Key=key, ConsistentRead=True).get("Item")
+    now = _now()
+    if (not item or item.get("status") != "ACTIVE" or item.get("expiresAt", 0) <= now.timestamp()
+            or not secrets.compare_digest(item.get("tokenDigest", ""), _digest(token))):
         return {"isAuthorized": False}
     try:
-        TABLE.update_item(Key={"PK": f"INTEGRATION#{ident}", "SK": "META"}, UpdateExpression="SET lastUsedAt = :at", ExpressionAttributeValues={":at": _iso(_now())})
-        TABLE.update_item(Key={"PK": f"USER#{item['owner']}", "SK": f"INTEGRATION#{ident}"}, UpdateExpression="SET lastUsedAt = :at", ExpressionAttributeValues={":at": _iso(_now())})
-    except Exception:
-        pass
-    return {"isAuthorized": True, "context": {"owner": item["owner"], "scopes": ",".join(item.get("scopes", [])), "integrationId": ident}}
+        TABLE.update_item(
+            Key=key, UpdateExpression="SET lastUsedAt = :at",
+            ConditionExpression="#status = :active AND expiresAt > :now",
+            ExpressionAttributeNames={"#status": "status"},
+            ExpressionAttributeValues={":at": _iso(now), ":active": "ACTIVE", ":now": int(now.timestamp())},
+        )
+    except Exception as error:
+        if app._is_conditional_write_conflict(error):
+            return {"isAuthorized": False}
+        raise
+    return {"isAuthorized": True, "context": {
+        "owner": owner, "scopes": ",".join(item["scopes"]), "integrationId": ident,
+    }}
 
 
 def agent_handler(event, _context):
     auth = event.get("requestContext", {}).get("authorizer", {}).get("lambda", {})
-    owner = auth.get("owner"); scopes = set((auth.get("scopes") or "").split(","))
+    owner = auth.get("owner")
+    scopes = set((auth.get("scopes") or "").split(","))
     if not owner or "tasks:read" not in scopes:
         return response(403, {"error": "insufficient_scope"})
     query = event.get("queryStringParameters") or {}
@@ -162,37 +166,14 @@ def agent_handler(event, _context):
     if view not in {"active", "daily"}:
         return response(400, {"error": "invalid_view"})
     if view == "daily":
-        from app import _current_daily_items, selection_date
-        item = TABLE.get_item(Key={"PK": f"USER#{owner}", "SK": f"DAILY#{selection_date()}"}).get("Item")
-        items = _current_daily_items(item, TABLE, f"USER#{owner}") if item else []
-        return response(200, {"view": view, "date": item.get("selectionDate") if item else selection_date(), "items": items, "nextCursor": None})
-    try:
-        limit = min(max(int(query.get("limit", 25)), 1), 50)
-    except (TypeError, ValueError):
-        return response(400, {"error": "invalid_limit"})
-    start = query.get("cursor")
-    kwargs = {"Limit": limit}
-    if Key:
-        kwargs["KeyConditionExpression"] = Key("PK").eq(f"USER#{owner}") & Key("SK").begins_with("REMINDER#")
-    if start:
-        try:
-            decoded = json.loads(base64.urlsafe_b64decode(start + "=="))
-        except (ValueError, json.JSONDecodeError):
+        if "cursor" in query:
             return response(400, {"error": "invalid_cursor"})
-        if decoded.get("PK") != f"USER#{owner}" or not decoded.get("SK", "").startswith("REMINDER#"):
-            return response(400, {"error": "invalid_cursor"})
-        kwargs["ExclusiveStartKey"] = decoded
-    result = TABLE.query(**kwargs)
-    items = [{"externalId": x["SK"].removeprefix("REMINDER#"), "text": x.get("text"), "status": x.get("status"), "source": x.get("source"), "dueAt": x.get("dueAt"), "modifiedAt": x.get("modifiedAt")} for x in result.get("Items", []) if x.get("status") == "ACTIVE"]
-    last = result.get("LastEvaluatedKey")
-    cursor = base64.urlsafe_b64encode(json.dumps(last, separators=(",", ":")).encode()).decode().rstrip("=") if last else None
-    return response(200, {"view": view, "items": items, "nextCursor": cursor})
-
-
-def entrypoint(event, context):
-    if event.get("version") == "2.0" and "routeArn" in event and "identitySource" in event:
-        return authorizer(event, context)
-    route = event.get("routeKey") or event.get("rawPath", "")
-    if route in {"GET /agent/tasks", "/agent/tasks"}:
-        return agent_handler(event, context)
-    return response(404, {"error": "not_found"})
+        date = app.selection_date()
+        pk = f"USER#{owner}"
+        selection = TABLE.get_item(Key={"PK": pk, "SK": f"DAILY#{date}"}, ConsistentRead=True).get("Item") or {}
+        items = app._current_daily_items(selection, TABLE, pk)
+        for item in items:
+            item["status"] = "COMPLETED" if item.get("completed") else "ACTIVE"
+        return response(200, {"view": view, "date": date, "generatedAt": selection.get("generatedAt"),
+                              "items": items, "nextCursor": None})
+    return app.active_page(owner, query, TABLE, for_agent=True)

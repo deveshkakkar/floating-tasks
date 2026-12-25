@@ -138,3 +138,20 @@ part of this backend update.
 ## Retention and cleanup
 
 Read [SECURITY.md](../SECURITY.md) before using personal data. DynamoDB TTL is asynchronous. The archive bucket has **no lifecycle expiry**, is versioned, and survives stack deletion; deleting a stack does not delete all stored task data. The template also does not configure a CloudWatch log retention period. Set retention and cleanup procedures for your deployment, and account for AWS charges.
+
+## Connect a dashboard
+
+From Settings → Integrations, issue a read-only token. Keep it in the dashboard server's secret store. Use a separate credential per installation so that revoking one does not affect the others. Pass the token as a Bearer credential over HTTPS. Keep it out of URLs, application logs and prompts.
+
+```http
+GET /v1/agent/tasks?view=active&limit=25 HTTP/1.1
+Authorization: Bearer <server-held-token>
+```
+
+Example response with fictional data
+
+```json
+{"view":"active","items":[{"externalId":"capture:abc","text":"Collect print","source":"SHARE_EXTENSION","status":"ACTIVE","completed":false,"priority":0,"createdAt":"2026-12-24T10:00:00Z","modifiedAt":"2026-12-24T10:00:00Z","dueAt":null}],"nextCursor":null,"lastSyncAt":null}
+```
+
+Follow the active-feed cursor even on empty pages. If the server returns 503 during a sync, keep the last successful result and retry from page one. For the daily feed, use `?view=daily` without a cursor. An empty result can mean the phone or scheduler has yet to create the selection. The feed never generates one. Display the date, generation time and ordered slots, and record the dashboard's last successful read separately. The authorizer checks the owner record on every call and records last use. API Gateway can return 403 for invalid credentials as well as missing permissions.

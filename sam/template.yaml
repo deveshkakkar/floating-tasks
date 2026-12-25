@@ -48,11 +48,6 @@ Globals:
       Variables:
         TABLE_NAME: !Ref FloatingBrainTable
         SELECTION_TIME_ZONE: !Ref SelectionTimeZone
-        DAILY_SELECTION_USER_ID: !Ref DailySelectionUserId
-        PHOTON_USER_ID: !Ref PhotonUserId
-        PHOTON_ALLOWED_SENDER: !Ref PhotonAllowedSender
-        PHOTON_WEBHOOK_SIGNING_SECRET: !Ref PhotonWebhookSigningSecret
-        HISTORY_BUCKET_NAME: !Ref FloatingBrainHistoryBucket
 
 Resources:
   FloatingBrainHistoryBucket:
@@ -148,9 +143,10 @@ Resources:
     Type: AWS::Serverless::HttpApi
     Properties:
       StageName: v1
-      DefaultRouteSettings:
-        ThrottlingBurstLimit: 20
-        ThrottlingRateLimit: 10
+      RouteSettings:
+        "GET /agent/tasks":
+          ThrottlingBurstLimit: 20
+          ThrottlingRateLimit: 10
       Auth:
         Authorizers:
           CognitoAuthorizer:
@@ -164,8 +160,8 @@ Resources:
             AuthorizerPayloadFormatVersion: '2.0'
             EnableSimpleResponses: true
             EnableFunctionDefaultPermissions: true
-            ReauthorizeEvery: 0
             Identity:
+              ReauthorizeEvery: 0
               Headers:
                 - Authorization
 
@@ -174,6 +170,13 @@ Resources:
     Properties:
       CodeUri: lambda/
       Handler: app.handler
+      Environment:
+        Variables:
+          DAILY_SELECTION_USER_ID: !Ref DailySelectionUserId
+          PHOTON_USER_ID: !Ref PhotonUserId
+          PHOTON_ALLOWED_SENDER: !Ref PhotonAllowedSender
+          PHOTON_WEBHOOK_SIGNING_SECRET: !Ref PhotonWebhookSigningSecret
+          HISTORY_BUCKET_NAME: !Ref FloatingBrainHistoryBucket
       Policies:
         - Statement:
             - Effect: Allow
@@ -296,7 +299,6 @@ Resources:
             - Effect: Allow
               Action:
                 - dynamodb:GetItem
-                - dynamodb:UpdateItem
                 - dynamodb:Query
               Resource: !GetAtt FloatingBrainTable.Arn
       Events:
@@ -313,11 +315,12 @@ Resources:
     Type: AWS::Serverless::Function
     Properties:
       CodeUri: lambda/
-      Handler: integrations.entrypoint
+      Handler: integrations.authorizer
       Policies:
         - Statement:
             - Effect: Allow
-              Action: dynamodb:GetItem
+              Action:
+                - dynamodb:GetItem
                 - dynamodb:UpdateItem
               Resource: !GetAtt FloatingBrainTable.Arn
 
