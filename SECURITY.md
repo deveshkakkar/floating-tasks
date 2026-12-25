@@ -10,7 +10,7 @@ Provide the affected commit, prerequisites, impact, and a minimal reproduction w
 
 ## Data flow and access
 
-The iOS app reads reminders from the `Floating Brain` list. Sync sends active task identifiers and text, plus completion events containing completed reminder text for history, to your configured AWS API. Cognito authenticates app and companion requests; the API derives the user partition from the JWT subject. The share extension queues text locally until the app uploads it.
+When authorized, the iOS app reads reminders from the `Floating Brain` list. Sync sends active task identifiers and text, plus completion events containing completed reminder text for history, to your configured AWS API. Cognito authenticates app and companion requests; the API derives the user partition from the JWT subject. The share extension queues text locally until the app uploads it.
 
 The optional Photon integration processes messages through an external messaging provider. Its webhook verifies signature freshness and an exact configured sender; it does not filter conversation type or direction. The separate companion replies only to inbound iMessage messages from its configured sender in a direct conversation, and ignores groups, SMS, RCS, and unknown service metadata. Deploying either integration expands the places where task content and phone identifiers are processed. Use accounts and conversations you control.
 
@@ -21,7 +21,9 @@ The Pi adapter accesses DynamoDB directly, so its runtime needs temporary AWS cr
 | Location | Data and current behavior |
 | --- | --- |
 | Apple Reminders | Original reminders remain under the user's control. Cloud expiration is separate from deletion in Reminders. |
-| DynamoDB tasks | Active tasks have a 30-day TTL refreshed by sync/capture. Missing Apple reminders are reconciled across syncs, archived, and marked for later expiry. TTL deletion is asynchronous and is not a deletion deadline. |
+| DynamoDB tasks | Apple tasks and direct captures use a 30-day TTL. A direct capture can expire even if unfinished. Replaying the same capture does not extend its lifetime. Accepted suggestions have no TTL. Missing Apple reminders are reconciled across syncs, archived, and marked for later expiry. TTL deletion is asynchronous and is not a deletion deadline. |
+| Suggestion records | Pending and resolved proposals include agent identity, title, rationale and any decision. No automatic expiry is configured. Dismissal records the decision and keeps the proposal for retry handling. |
+| Agent access | Integration credentials are shown once. DynamoDB stores a digest, owner lookup, scopes, timestamps and revocation state. Revocation blocks new requests independently of TTL cleanup. Signing out of the phone does not disconnect agents. |
 | DynamoDB daily selections | Daily selection records have a short TTL, currently two days. The same asynchronous deletion limitation applies. |
 | S3 archives | Archived data is versioned and encrypted. The template retains the bucket when the stack is deleted and defines no lifecycle expiry, so archived versions persist until the operator removes them or configures retention. |
 | iOS shared storage | Pending captures and widget task text are stored in the App Group container. Widget content and scheduled notification previews may expose task text. Pending captures do not have an automatic expiry. |

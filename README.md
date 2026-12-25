@@ -1,6 +1,6 @@
 # Floating Brain
 
-Floating Brain is an experimental personal task dashboard. The iOS app syncs active reminders from an Apple Reminders list named **Floating Brain** to a backend you deploy in your own AWS account. The backend chooses a daily selection, which the app and widget display.
+Floating Brain is an experimental personal task dashboard. Use the iOS app to capture tasks in your AWS account and see the same daily selection in Today and the widget. Importing an Apple Reminders list is optional.
 
 The repository is named `floating-tasks`. It contains working app and backend code alongside prototypes and design specifications. It is not a hosted service, and a fresh checkout has no configured cloud deployment.
 
@@ -34,17 +34,24 @@ Use Xcode on macOS with an iOS 17 or newer SDK. Open `FloatingBrain.xcodeproj` a
 2. Copy `Config/Local.xcconfig.example` to `Config/Local.xcconfig`, which is ignored by Git.
 3. Set the API origin, Cognito authorization/token endpoints, and public app client ID from your stack outputs. Preserve the example's `https:/$()/` syntax: Xcode otherwise treats `//` as a comment. Do not append `/v1` to the API origin.
 4. For a device build, set your own `DEVELOPMENT_TEAM` and provision the app and both extensions. If changing identifiers, update the app, share extension, and widget bundle IDs; all three entitlements; and the App Group identifiers in `SharedCapture` and `SharedWidgetData` consistently.
-5. Create a Reminders list named **Floating Brain**, add a few synthetic tasks, sign in to your deployment, grant Reminders access, and sync.
+5. Sign in and use **Add task** to save a fictional task. Check **All tasks** for the result. Today keeps its existing selection until the next day, even if the list was empty when first opened.
+6. To import Apple tasks, create a Reminders list named **Floating Brain**, add some sample tasks, and connect it in Settings. Review the sync behavior below before uploading.
+
+### Dashboard and agent access
+
+Open **Settings → Integrations** to create a named, expiring connection. Choose **Read tasks** for a dashboard or **Submit suggestions** for an agent. Save the token when it appears. You can revoke an individual connection without signing out. The [API guide](sam/README.md#connect-a-dashboard) covers the server-side setup.
+
+When suggestions are waiting, select **Review suggestions** below the daily list. Edit and accept a title to add it to All Tasks, or dismiss it. The app does not send task data to an AI provider on its own. Only connect services you trust.
 
 The native OAuth callback is `floatingbrain://oauth/callback`. Build settings are embedded in the app; they must never contain passwords, client secrets, or access tokens. Background refresh is scheduled by iOS and is not a guaranteed delivery mechanism.
 
 ### Optional foreground sync
 
-After signing in and granting Reminders access, turn on **Sync while the app is open** in the sync card. It starts off, and signing out turns it off. Enabling it, returning to the foreground, or receiving an EventKit change while active schedules a read after two quiet seconds. Only the list named **Floating Brain** is read. The app skips uploads that match the last successful upload in this app session. It keeps the comparison digest in memory for up to seven days, then allows a refresh on the next trigger to renew the 30-day cloud expiry. No new timer runs while the app is closed. Retries of one upload reuse its original sync ID and body. After an unsuccessful upload, the next change or foreground entry can retry the latest list. **Sync Now**, Shortcuts, and iOS background refresh remain separate triggers.
+After signing in and granting Reminders access, turn on **Sync while the app is open** in Settings. It starts off, and signing out turns it off. Enabling it, returning to the foreground, or receiving an EventKit change while active schedules a read after two quiet seconds. Only the list named **Floating Brain** is read. The app skips uploads that match the last successful upload in this app session. It keeps the comparison digest in memory for up to seven days, then allows a refresh on the next trigger to renew the 30-day cloud expiry. No new timer runs while the app is closed. Retries of one upload reuse its original sync ID and body. After an unsuccessful upload, the next change or foreground entry can retry the latest list. **Sync Now**, Shortcuts, and iOS background refresh remain separate triggers.
 
 This sends the same full snapshot as **Sync Now**, including completed reminder text. A failed fetch, duplicate list name or unreadable reminder stops the upload. A successful empty list counts as a snapshot. The backend can archive an Apple reminder after three syncs omit it. An item still active on the device can become active again in the cloud. Check the source list before enabling this setting. Leaving the foreground or turning off the setting cancels pending reads. An upload already sent may still finish.
 
-Run `ForegroundSyncTests` in Xcode with synthetic data. For an optional device check, use a dedicated development account, edit the list several times, return to the app and verify the counts and sync result. With sync switched off, returning should leave the last sync result unchanged. This feature adds no background entitlement or permission request.
+Run `ForegroundSyncTests` in Xcode with synthetic data. For an optional device check, use a dedicated development account, edit the list several times, return to the app and verify the sync result. With sync switched off, returning should leave the last sync result unchanged. This feature adds no background entitlement or permission request.
 
 A simulator build check is available without signing:
 
