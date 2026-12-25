@@ -171,9 +171,9 @@ def agent_handler(event, _context):
         date = app.selection_date()
         pk = f"USER#{owner}"
         selection = TABLE.get_item(Key={"PK": pk, "SK": f"DAILY#{date}"}, ConsistentRead=True).get("Item") or {}
-        items = app._current_daily_items(selection, TABLE, pk)
+        items = app._current_daily_items(selection, TABLE, pk, for_agent=True)
         for item in items:
-            item["status"] = "COMPLETED" if item.get("completed") else "ACTIVE"
+            item.setdefault("status", "COMPLETED" if item.get("completed") else "ACTIVE")
         return response(200, {"view": view, "date": date, "generatedAt": selection.get("generatedAt"),
                               "items": items, "nextCursor": None})
     return app.active_page(owner, query, TABLE, for_agent=True)

@@ -104,12 +104,34 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(self.table.items, {})
         self.table.items[("USER#owner", "DAILY#" + result["date"])] = {
             "items": [{"externalId": "one", "slot": 1, "text": "Task"}]}
-        self.table.items[("USER#owner", "REMINDER#one")] = {"source": "PHOTON", "status": "COMPLETED"}
+        self.table.items[("USER#owner", "REMINDER#one")] = {"source": "PHOTON", "status": "COMPLETED",
+            "dueAt": "2026-12-24T11:00:00Z", "modifiedAt": "2026-12-24T10:00:00Z"}
         item = json.loads(mod.agent_handler(event, None)["body"])["items"][0]
         self.assertTrue(item["completed"])
+        self.assertEqual(item["modifiedAt"], "2026-12-24T10:00:00Z")
+        self.assertEqual(item["dueAt"], "2026-12-24T11:00:00Z")
         self.assertEqual(item["status"], "COMPLETED")
         event["queryStringParameters"]["cursor"] = "unexpected"
         self.assertEqual(mod.agent_handler(event, None)["statusCode"], 400)
+
+    def test_empty_active_page_can_be_followed_without_writing(self):
+        cursor = {"PK": "USER#owner", "SK": "REMINDER#a"}
+        query = {"view": "active", "limit": "1"}
+        event = {"queryStringParameters": query,
+                 "requestContext": {"authorizer": {"lambda": {"owner": "owner", "scopes": "tasks:read"}}}}
+        self.table.query = MagicMock(side_effect=[
+            {"Items": [dict(cursor, status="COMPLETED")], "LastEvaluatedKey": cursor},
+            {"Items": [{"SK": "REMINDER#b", "text": "Second", "status": "ACTIVE"}]},
+        ])
+        first = json.loads(mod.agent_handler(event, None)["body"])
+        self.assertEqual(first["items"], [])
+        self.assertTrue(first["nextCursor"])
+        query["cursor"] = first["nextCursor"]
+        second = json.loads(mod.agent_handler(event, None)["body"])
+        self.assertEqual(self.table.query.call_args.kwargs["ExclusiveStartKey"], cursor)
+        self.assertEqual(second["items"][0]["externalId"], "b")
+        self.assertIsNone(second["nextCursor"])
+        self.assertEqual(self.table.items, {})
 
     def test_agent_rejects_foreign_cursor(self):
         event = {"routeKey": "GET /agent/tasks", "queryStringParameters": {"view": "active", "cursor": "eyJQSyI6IlVTRVIjb3RoZXIiLCJTSyI6IlJFTUlOREVSI2EifQ"},

@@ -361,7 +361,7 @@ def _daily_response(item, pk):
     })
 
 
-def _current_daily_items(selection, table, partition_key):
+def _current_daily_items(selection, table, partition_key, *, for_agent=False):
     """Overlay current reminder state onto a stable daily selection.
 
     Daily membership and slot order come from the persisted selection. A later
@@ -381,6 +381,10 @@ def _current_daily_items(selection, table, partition_key):
         ).get("Item")
         if not current:
             continue
+        if for_agent:
+            for field in ("modifiedAt", "dueAt", "status"):
+                if field in current:
+                    merged[field] = current[field]
         merged["text"] = current.get("text", item.get("text"))
         merged["completed"] = current.get("status") == "COMPLETED"
         if current.get("source") is not None:
