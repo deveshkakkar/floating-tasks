@@ -46,6 +46,7 @@ Authenticated routes use the Cognito JWT subject to identify the user:
 | `POST /v1/reminders/sync` | Reconcile a full Apple Reminders snapshot, including explicit completions |
 | `GET /v1/reminders/active` | Read active tasks and the time of the last successful Reminders upload |
 | `GET /v1/reminders/daily` | Read or materialize the day's ordered selection |
+| `POST /v1/reminders/daily` | Replace today's ordered slots using the returned `date`, `previousIds` and one to three distinct `ids`. On 409, reload before editing. |
 | `GET /v1/reminders/archived` | Read archived reminders |
 | `POST /v1/reminders/complete` | Complete a supported task |
 | `POST /v1/reminders/restore` | Restore a supported archived reminder |

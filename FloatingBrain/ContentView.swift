@@ -10,6 +10,7 @@ struct ContentView: View {
     }
 
     @State private var adding = false
+    @State private var editingToday = false
     @State private var reviewing = false
     @Environment(\.scenePhase) private var phase
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -66,6 +67,10 @@ struct ContentView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 if viewModel.state.authentication == .signedIn {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Edit Today") { editingToday = true }
+                            .disabled(viewModel.snapshot == nil)
+                    }
                     ToolbarItem(placement: .topBarTrailing) {
                         NavigationLink { settings } label: {
                             Label("Settings", systemImage: "slider.horizontal.3")
@@ -75,6 +80,9 @@ struct ContentView: View {
             }
             .sheet(isPresented: $adding) {
                 AddReminderView(viewModel: viewModel).presentationDetents([.medium, .large])
+            }
+            .sheet(isPresented: $editingToday) {
+                TodayEditor(viewModel: viewModel)
             }
             .sheet(isPresented: $reviewing) {
                 SuggestionReview(viewModel: viewModel)
@@ -236,7 +244,7 @@ struct ContentView: View {
         CaptureFeedback(viewModel: viewModel)
         if viewModel.dailyTasks.isEmpty {
             if viewModel.isLoadingReminders { ProgressView("Loading tasks…") }
-            else if viewModel.snapshot != nil { Text("No tasks selected today. New tasks go to All tasks.") }
+            else if viewModel.snapshot != nil { Text("Choose up to three tasks with Edit Today, or let the app pick for you.") }
         }
     }
 
@@ -718,6 +726,110 @@ private struct SuggestionEditor: View {
             defer { saving = false }
             do { try await viewModel.decide(suggestion, title: title) }
             catch { message = error.localizedDescription }
+        }
+    }
+}
+
+@MainActor
+private struct TodayEditor: View {
+    @ObservedObject var viewModel: DashboardViewModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var draft: TodayDraft?
+    @State private var saving = false
+    @State private var message: String?
+    @State private var conflict = false
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let message {
+                    Section {
+                        Text(message).foregroundStyle(FloatingBrainPalette.danger)
+                        if draft == nil || conflict {
+                            Button("Reload tasks") { Task { await load() } }
+                        }
+                    }
+                }
+                if let current = draft {
+                    if current.options.isEmpty {
+                        ContentUnavailableView("No active tasks", systemImage: "checklist",
+                            description: Text("Add a task first, then come back to choose it."))
+                    } else {
+                        Section {
+                            Button { draft?.shuffle() } label: {
+                                Label("Pick \(min(3, current.activeIDs.count)) for me", systemImage: "shuffle")
+                            }
+                            .disabled(current.activeIDs.isEmpty)
+                        } footer: {
+                            Text("Choose up to three in the order you want. Shuffle picks active tasks. Nothing changes until you save.")
+                        }
+                        Section("\(current.selected.count) of 3 selected") {
+                            ForEach(current.options) { task in
+                                let slot = current.selected.firstIndex(of: task.id)
+                                Button { draft?.toggle(task.id) } label: {
+                                    HStack(spacing: 12) {
+                                        Image(systemName: slot.map { "\($0 + 1).circle.fill" } ?? "circle")
+                                            .font(.title2)
+                                        Text(task.text).strikethrough(task.completed)
+                                            .foregroundStyle(.primary)
+                                            .multilineTextAlignment(.leading)
+                                        Spacer()
+                                    }
+                                    .frame(minHeight: 44)
+                                }
+                                .disabled(slot == nil && current.selected.count == 3)
+                                .accessibilityLabel(task.completed ? "Completed \(task.text)" : task.text)
+                                .accessibilityValue(slot.map { "Selected, position \($0 + 1)" } ?? "Not selected")
+                            }
+                        }
+                    }
+                } else if message == nil {
+                    ProgressView("Loading tasks…")
+                }
+            }
+            .disabled(saving)
+            .scrollContentBackground(.hidden)
+            .background(FloatingBrainPalette.paper)
+            .navigationTitle("Edit Today")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }.disabled(saving)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        guard let draft, !saving else { return }
+                        saving = true
+                        Task {
+                            defer { saving = false }
+                            do {
+                                try await viewModel.saveToday(draft)
+                                dismiss()
+                            } catch ReminderSyncAPIError.serverError(409) {
+                                conflict = true
+                                message = "The day or task list changed. Reload before choosing again."
+                            } catch {
+                                message = error.localizedDescription
+                            }
+                        }
+                    }
+                    .disabled(draft?.selected.isEmpty != false || saving || conflict)
+                }
+            }
+            .interactiveDismissDisabled(saving)
+            .task { await load() }
+        }
+    }
+
+    private func load() async {
+        message = nil
+        draft = nil
+        if conflict { await viewModel.refreshReminderStatus() }
+        do {
+            draft = try await viewModel.todayDraft()
+            conflict = false
+        } catch {
+            message = error.localizedDescription
         }
     }
 }

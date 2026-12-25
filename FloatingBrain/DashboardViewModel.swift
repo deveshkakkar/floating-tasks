@@ -549,6 +549,32 @@ final class DashboardViewModel: ObservableObject {
         let current = session
         let selection = try await syncService.fetchDailySelection()
         guard current == session, revision == fetchRevision else { throw CancellationError() }
+        return applySelection(selection)
+    }
+
+    func todayDraft() async throws -> TodayDraft {
+        let current = session
+        do {
+            let active = try await syncService.fetchActiveReminders()
+            guard session == current, let snapshot else { throw CancellationError() }
+            return TodayDraft(snapshot: snapshot, active: active)
+        } catch {
+            if session == current { handleSessionError(error) }
+            throw error
+        }
+    }
+
+    func saveToday(_ draft: TodayDraft) async throws {
+        let body = try JSONSerialization.data(withJSONObject: [
+            "date": draft.date, "previousIds": draft.previousIds, "ids": draft.selected
+        ])
+        let selection: DailySelectionResponse = try await ownerRequest("reminders/daily", body: body)
+        fetchRevision += 1
+        reminderError = nil
+        _ = applySelection(selection)
+    }
+
+    private func applySelection(_ selection: DailySelectionResponse) -> [SyncReminder] {
         let checked = Set(dailyTasks.filter(\.completed).map(\.id))
         let reminders = selection.items.sorted { $0.slot < $1.slot }.map { $0.reminder }
         let tasks = reminders.map {

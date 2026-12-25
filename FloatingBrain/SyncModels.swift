@@ -173,3 +173,38 @@ struct SuggestionList: Decodable {
 struct SuggestionDecision: Decodable {
     let status: String
 }
+
+struct TodayDraft {
+    let date: String
+    let previousIds: [String]
+    let options: [DailyTask]
+    private(set) var selected: [String]
+
+    init(snapshot: DailySnapshot, active: [SyncReminder]) {
+        date = snapshot.selectionDate
+        previousIds = snapshot.tasks.map(\.id)
+        var seen = Set<String>()
+        let checked = snapshot.tasks.filter(\.completed)
+        options = (checked + active.filter { !$0.completed }.map {
+            DailyTask(id: $0.id, text: $0.text, priority: $0.priority, source: $0.source)
+        }).filter { seen.insert($0.id).inserted }
+        selected = previousIds.filter { seen.contains($0) }
+    }
+
+    var activeIDs: [String] { options.filter { !$0.completed }.map(\.id) }
+
+    mutating func toggle(_ id: String) {
+        if selected.contains(id) {
+            selected.removeAll { $0 == id }
+        } else if selected.count < 3 && options.contains(where: { $0.id == id }) {
+            selected.append(id)
+        }
+    }
+
+    mutating func shuffle() {
+        let pool = activeIDs.shuffled()
+        var next = Array(pool.prefix(3))
+        if pool.count > 3 && Set(next) == Set(selected) { next[2] = pool[3] }
+        selected = next
+    }
+}

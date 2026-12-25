@@ -283,7 +283,8 @@ private final class ForegroundSyncSpy: ReminderSyncService, OwnerAPI {
         return try await daily()
     }
 
-    func fetchActiveReminders() async throws -> [SyncReminder] { [] }
+    var active: [SyncReminder] = []
+    func fetchActiveReminders() async throws -> [SyncReminder] { active }
     func fetchActiveRemindersPage(limit: Int, cursor: String?) async throws -> ReminderPage {
         reads += 1
         if failRead { throw URLError(.notConnectedToInternet) }
@@ -404,6 +405,52 @@ final class CloudDashboardTests: XCTestCase {
         XCTAssertEqual(cloud.reads, 2)
         XCTAssertEqual(cloud.saves.count, 2)
         XCTAssertEqual(vm.captureMessage, "Saved to All Tasks.")
+    }
+
+    func testEditingTodayPreviewsBeforeSavingAndUpdatesWidgetInOrder() async throws {
+        let vm = model()
+        let original = selection()
+        cloud.daily = { original }
+        cloud.active = original.items.map(\.reminder)
+        await vm.refreshReminderStatus()
+        var draft = try await vm.todayDraft()
+        draft.toggle("one")
+        XCTAssertEqual(vm.dailyTasks.map(\.id), ["one", "two"])
+        XCTAssertEqual(store.snapshot?.tasks.count, 2)
+        cloud.ownerHandler = { path, body in
+            XCTAssertEqual(path, "reminders/daily")
+            let request = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(body)) as? [String: Any])
+            XCTAssertEqual(request["ids"] as? [String], ["two"])
+            XCTAssertEqual(request["previousIds"] as? [String], ["one", "two"])
+            return Data(#"{"date":"2026-12-24","generatedAt":"2026-12-24T10:00:00Z","items":[{"slot":1,"externalId":"two","text":"Local","priority":0}]}"#.utf8)
+        }
+        try await vm.saveToday(draft)
+        XCTAssertEqual(vm.dailyTasks.map(\.id), ["two"])
+        XCTAssertEqual(store.snapshot?.tasks, vm.dailyTasks)
+        XCTAssertTrue(cloud.completed.isEmpty)
+    }
+
+    func testShufflePicksDistinctActiveTasksAndHonorsShortLists() {
+        let snapshot = DailySnapshot(sessionID: UUID(), selectionDate: "2026-12-24",
+                                     updatedAt: Date(), tasks: [DailyTask(id: "done", text: "Done", completed: true)])
+        let choices = ["one", "two", "three", "four", "one"].map {
+            SyncReminder(externalID: $0, text: $0, completed: false, createdAt: nil, modifiedAt: nil, dueAt: nil, priority: 0)
+        }
+        var draft = TodayDraft(snapshot: snapshot, active: choices)
+        draft.toggle("one")
+        draft.toggle("two")
+        draft.toggle("three")
+        XCTAssertEqual(draft.selected, ["done", "one", "two"])
+        for _ in 0..<10 {
+            let prior = Set(draft.selected)
+            draft.shuffle()
+            XCTAssertEqual(Set(draft.selected).count, 3)
+            XCTAssertNotEqual(Set(draft.selected), prior)
+            XCTAssertFalse(draft.selected.contains("done"))
+        }
+        var short = TodayDraft(snapshot: snapshot, active: Array(choices.prefix(2)))
+        short.shuffle()
+        XCTAssertEqual(Set(short.selected), ["one", "two"])
     }
 
     func testReviewPreservesTodayAndSendsEditedTitle() async throws {

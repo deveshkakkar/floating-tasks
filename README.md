@@ -34,7 +34,7 @@ Use Xcode on macOS with an iOS 17 or newer SDK. Open `FloatingBrain.xcodeproj` a
 2. Copy `Config/Local.xcconfig.example` to `Config/Local.xcconfig`, which is ignored by Git.
 3. Set the API origin, Cognito authorization/token endpoints, and public app client ID from your stack outputs. Preserve the example's `https:/$()/` syntax: Xcode otherwise treats `//` as a comment. Do not append `/v1` to the API origin.
 4. For a device build, set your own `DEVELOPMENT_TEAM` and provision the app and both extensions. If changing identifiers, update the app, share extension, and widget bundle IDs; all three entitlements; and the App Group identifiers in `SharedCapture` and `SharedWidgetData` consistently.
-5. Sign in and use **Add task** to save a fictional task. Check **All tasks** for the result. Today keeps its existing selection until the next day, even if the list was empty when first opened.
+5. Sign in and use **Add task** to save a fictional task. Check **All tasks** for the result. Use **Edit Today** to choose up to three tasks in order, even if the day started empty. **Pick 3 for me** previews a random set of active tasks. Tap it again to reshuffle. Save updates Today, the widget and the dashboard. Cancel keeps your previous choices.
 6. To import Apple tasks, create a Reminders list named **Floating Brain**, add some sample tasks, and connect it in Settings. Review the sync behavior below before uploading.
 
 ### Dashboard and agent access
