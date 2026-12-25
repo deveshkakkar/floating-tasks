@@ -106,3 +106,15 @@ private extension JSONDecoder {
         return decoder
     }
 }
+
+extension SyncModelsTests {
+    func testIntegrationListDecodesMetadataWithoutNeedingSecrets() throws {
+        let json = Data("""
+        {"items":[{"id":"example","name":"Desk","scopes":["tasks:read"],"status":"ACTIVE",
+          "expiresAt":"2027-02-01T12:00:00.123456Z","lastUsedAt":"2026-12-20T12:00:00Z"}]}
+        """.utf8)
+        let list = try JSONDecoder.reminderResponse().decode(IntegrationList.self, from: json)
+        XCTAssertEqual(list.items.first?.scopes, ["tasks:read"])
+        XCTAssertNotNil(list.items.first?.lastUsedAt)
+    }
+}

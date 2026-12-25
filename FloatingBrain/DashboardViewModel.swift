@@ -438,6 +438,21 @@ final class DashboardViewModel: ObservableObject {
         authenticationError = error.localizedDescription
     }
 
+    func ownerRequest<Result: Decodable>(_ path: String, body: Data? = nil) async throws -> Result {
+        guard state.authentication == .signedIn, let client = syncService as? ReminderSyncAPIClient else {
+            throw ReminderSyncAPIError.missingAccessToken
+        }
+        let current = session
+        do {
+            let result: Result = try await client.ownerRequest(path, body: body)
+            guard current == session else { throw CancellationError() }
+            return result
+        } catch {
+            if current == session { handleSessionError(error) }
+            throw error
+        }
+    }
+
     func signIn() async {
         authenticationError = nil
         do {

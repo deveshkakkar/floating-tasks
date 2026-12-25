@@ -478,3 +478,52 @@ struct ReminderSyncAPIClient: ReminderSyncService {
         }
     }
 }
+
+struct Integration: Decodable, Identifiable {
+    let id: String
+    let name: String
+    let scopes: [String]
+    let status: String
+    let expiresAt: Date
+    let lastUsedAt: Date?
+}
+
+struct IntegrationList: Decodable {
+    let items: [Integration]
+}
+
+struct NewCredential: Decodable {
+    let token: String
+}
+
+struct Revocation: Decodable {
+    let revoked: Bool
+}
+
+extension ReminderSyncAPIClient {
+    func ownerRequest<Result: Decodable>(_ path: String, body: Data? = nil) async throws -> Result {
+        guard let tokens = try tokenStore.load() else { throw ReminderSyncAPIError.missingAccessToken }
+        var request = URLRequest(url: baseURL.appendingPathComponent("v1/" + path))
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        if let body {
+            request.httpMethod = "POST"
+            request.httpBody = body
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+        request.setValue("Bearer " + tokens.accessToken, forHTTPHeaderField: "Authorization")
+        for attempt in 0...1 {
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse else { throw ReminderSyncAPIError.invalidResponse }
+            if http.statusCode == 401, attempt == 0, let refreshCoordinator, let refresh = tokens.refreshToken {
+                let fresh = try await refreshCoordinator.refresh(using: refresh)
+                request.setValue("Bearer " + fresh.accessToken, forHTTPHeaderField: "Authorization")
+                continue
+            }
+            guard (200...299).contains(http.statusCode) else {
+                throw ReminderSyncAPIError.serverError(statusCode: http.statusCode)
+            }
+            return try JSONDecoder.reminderResponse().decode(Result.self, from: data)
+        }
+        throw ReminderSyncAPIError.invalidResponse
+    }
+}

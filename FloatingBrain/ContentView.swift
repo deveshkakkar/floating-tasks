@@ -98,6 +98,9 @@ struct ContentView: View {
                 } else {
                     Link("Manage Reminders access", destination: URL(string: UIApplication.openSettingsURLString)!)
                 }
+                NavigationLink { IntegrationsView(viewModel: viewModel) } label: {
+                    Label("Integrations", systemImage: "key")
+                }
                 NavigationLink { DebugInfoView(viewModel: viewModel) } label: {
                     Label("Diagnostics", systemImage: "stethoscope")
                 }
@@ -527,5 +530,107 @@ private extension View {
                     .stroke(FloatingBrainPalette.border.opacity(0.75), lineWidth: 1)
             }
             .shadow(color: FloatingBrainPalette.brandDeep.opacity(0.10), radius: 8, y: 3)
+    }
+}
+
+@MainActor
+private struct IntegrationsView: View {
+    @ObservedObject var viewModel: DashboardViewModel
+    @Environment(\.scenePhase) private var phase
+    @State private var items: [Integration] = []
+    @State private var name = ""
+    @State private var reads = true
+    @State private var writes = false
+    @State private var days = 30
+    @State private var secret: String?
+    @State private var error: String?
+    @State private var busy = false
+    @State private var revoking: Integration?
+
+    var body: some View {
+        Form {
+            if let secret {
+                Section("Save this token now") {
+                    Text("Shown only once. Store it on your agent’s server. Keep it out of prompts and browser code.")
+                    if phase == .active {
+                        Text(secret).font(.footnote.monospaced()).privacySensitive()
+                        Button("Copy for 2 minutes") {
+                            UIPasteboard.general.setItems([["public.utf8-plain-text": secret]],
+                                options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)])
+                        }
+                    }
+                    Button("Done") { self.secret = nil }
+                }
+            } else {
+                Section("New connection") {
+                    TextField("Name", text: $name)
+                    Toggle("Read tasks", isOn: $reads)
+                    Toggle("Submit suggestions", isOn: $writes)
+                    Picker("Expires in", selection: $days) {
+                        ForEach([7, 30, 90, 180, 365], id: \.self) { Text("\($0) days").tag($0) }
+                    }
+                    Button("Create token") { perform { try await create() } }
+                        .disabled(busy || (!reads && !writes) || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || name.count > 100)
+                }
+            }
+            if let error {
+                Text(error).foregroundStyle(.red)
+                Button("Refresh connections") { perform { try await reload() } }.disabled(busy)
+            }
+            if busy { ProgressView() }
+            Section("Connections") {
+                ForEach(items) { item in
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(item.name).font(.headline)
+                        Text(item.scopes.joined(separator: ", ")).font(.caption)
+                        Text("Expires \(item.expiresAt.formatted())")
+                        Text("Last used · \(item.lastUsedAt?.formatted() ?? "Never")")
+                        if item.status == "ACTIVE" {
+                            Button("Revoke", role: .destructive) { revoking = item }.disabled(busy)
+                        } else { Text(item.status.capitalized) }
+                    }.font(.subheadline)
+                }
+            }
+        }
+        .navigationTitle("Integrations")
+        .onAppear { perform { try await reload() } }
+        .onDisappear { secret = nil }
+        .confirmationDialog("Revoke access for \(revoking?.name ?? "")?", isPresented: Binding(
+            get: { revoking != nil }, set: { if !$0 { revoking = nil } }
+        ), presenting: revoking) { item in
+            Button("Revoke access", role: .destructive) {
+                perform {
+                    let body = try JSONEncoder().encode(["id": item.id])
+                    let _: Revocation = try await viewModel.ownerRequest("integrations/revoke", body: body)
+                    secret = nil
+                    try await reload()
+                }
+            }
+        }
+    }
+
+    private func perform(_ operation: @escaping @MainActor () async throws -> Void) {
+        guard !busy else { return }
+        busy = true
+        error = nil
+        Task {
+            defer { busy = false }
+            do { try await operation() }
+            catch { self.error = error.localizedDescription }
+        }
+    }
+
+    private func reload() async throws {
+        let list: IntegrationList = try await viewModel.ownerRequest("integrations")
+        items = list.items
+    }
+
+    private func create() async throws {
+        let scopes = (reads ? ["tasks:read"] : []) + (writes ? ["suggestions:write"] : [])
+        let body = try JSONSerialization.data(withJSONObject: ["name": name, "scopes": scopes, "expiresInDays": days])
+        let credential: NewCredential = try await viewModel.ownerRequest("integrations", body: body)
+        secret = credential.token
+        name = ""
+        try await reload()
     }
 }
