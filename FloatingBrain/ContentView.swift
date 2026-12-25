@@ -10,6 +10,8 @@ struct ContentView: View {
     }
 
     @State private var adding = false
+    @State private var reviewing = false
+    @Environment(\.scenePhase) private var phase
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -73,6 +75,13 @@ struct ContentView: View {
             }
             .sheet(isPresented: $adding) {
                 AddReminderView(viewModel: viewModel).presentationDetents([.medium, .large])
+            }
+            .sheet(isPresented: $reviewing) {
+                SuggestionReview(viewModel: viewModel)
+                    .presentationDetents([.medium, .large])
+            }
+            .task(id: phase) {
+                if phase == .active { await viewModel.refreshSuggestions() }
             }
             .task {
                 await viewModel.processPendingCaptures()
@@ -211,6 +220,17 @@ struct ContentView: View {
                     Text(error).foregroundStyle(FloatingBrainPalette.danger)
                 }
                 Divider()
+            }
+        }
+        if !viewModel.suggestions.isEmpty {
+            Button { reviewing = true } label: {
+                HStack {
+                    Image(systemName: "envelope")
+                    Text(viewModel.suggestions.count == 1 ? "Review 1 suggestion" : "Review \(viewModel.suggestions.count) suggestions")
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                }
+                .frame(minHeight: 44)
             }
         }
         CaptureFeedback(viewModel: viewModel)
@@ -632,5 +652,72 @@ private struct IntegrationsView: View {
         secret = credential.token
         name = ""
         try await reload()
+    }
+}
+
+@MainActor
+private struct SuggestionReview: View {
+    @ObservedObject var viewModel: DashboardViewModel
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List(viewModel.suggestions) { suggestion in
+                SuggestionEditor(suggestion: suggestion, viewModel: viewModel)
+            }
+            .navigationTitle("Suggestions")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("Close") { dismiss() } }
+            .onChange(of: viewModel.suggestions.isEmpty, initial: true) { _, empty in
+                if empty { dismiss() }
+            }
+        }
+    }
+}
+
+@MainActor
+private struct SuggestionEditor: View {
+    let suggestion: TaskSuggestion
+    @ObservedObject var viewModel: DashboardViewModel
+    @State private var text: String
+    @State private var saving = false
+    @State private var message: String?
+
+    init(suggestion: TaskSuggestion, viewModel: DashboardViewModel) {
+        self.suggestion = suggestion
+        self.viewModel = viewModel
+        _text = State(initialValue: suggestion.title)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(verbatim: suggestion.agent).font(.headline)
+            if !suggestion.rationale.isEmpty {
+                Text(verbatim: suggestion.rationale).foregroundStyle(.secondary)
+            }
+            TextField("Task title", text: $text, axis: .vertical)
+                .textFieldStyle(.roundedBorder)
+                .accessibilityLabel("Edit suggested task")
+            Text("Accepting adds this to All Tasks and keeps today’s selection unchanged.").font(.footnote)
+            if let message { Text(message).foregroundStyle(.red) }
+            Button("Accept into All Tasks") { decide(title: text) }
+                .buttonStyle(.borderedProminent)
+                .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || text.count > 500)
+            Button("Dismiss suggestion", role: .destructive) { decide(title: nil) }
+                .buttonStyle(.borderless)
+            if saving { ProgressView() }
+        }
+        .padding(.vertical, 8)
+        .disabled(saving)
+    }
+
+    private func decide(title: String?) {
+        guard !saving else { return }
+        saving = true
+        Task {
+            defer { saving = false }
+            do { try await viewModel.decide(suggestion, title: title) }
+            catch { message = error.localizedDescription }
+        }
     }
 }

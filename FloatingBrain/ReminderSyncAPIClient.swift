@@ -500,7 +500,11 @@ struct Revocation: Decodable {
     let revoked: Bool
 }
 
-extension ReminderSyncAPIClient {
+protocol OwnerAPI {
+    func ownerRequest<Result: Decodable>(_ path: String, body: Data?) async throws -> Result
+}
+
+extension ReminderSyncAPIClient: OwnerAPI {
     func ownerRequest<Result: Decodable>(_ path: String, body: Data? = nil) async throws -> Result {
         guard let tokens = try tokenStore.load() else { throw ReminderSyncAPIError.missingAccessToken }
         var request = URLRequest(url: baseURL.appendingPathComponent("v1/" + path))

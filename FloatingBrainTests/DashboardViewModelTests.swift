@@ -252,7 +252,14 @@ final class ForegroundSyncTests: XCTestCase {
     }
 }
 
-private final class ForegroundSyncSpy: ReminderSyncService {
+private final class ForegroundSyncSpy: ReminderSyncService, OwnerAPI {
+    var ownerHandler: ((String, Data?) throws -> Data)?
+
+    func ownerRequest<Result: Decodable>(_ path: String, body: Data?) async throws -> Result {
+        let handler = try XCTUnwrap(ownerHandler)
+        return try JSONDecoder.reminderResponse().decode(Result.self, from: handler(path, body))
+    }
+
     var uploads: [[SyncReminder]] = []
     var result: SyncResult = .succeeded(date: Date())
     var onUpload: (@MainActor () async -> Void)?
@@ -397,6 +404,31 @@ final class CloudDashboardTests: XCTestCase {
         XCTAssertEqual(cloud.reads, 2)
         XCTAssertEqual(cloud.saves.count, 2)
         XCTAssertEqual(vm.captureMessage, "Saved to All Tasks.")
+    }
+
+    func testReviewPreservesTodayAndSendsEditedTitle() async throws {
+        let vm = model()
+        cloud.daily = { [data = selection()] in data }
+        await vm.refreshReminderStatus()
+        let today = vm.dailyTasks
+        cloud.ownerHandler = { path, body in
+            if path == "suggestions" {
+                return Data(#"{"items":[{"id":"abc","agent":"Desk","title":"Print","rationale":"Ready"}]}"#.utf8)
+            }
+            XCTAssertEqual(path, "suggestions/decide")
+            let decision = try JSONDecoder().decode([String: String].self, from: XCTUnwrap(body))
+            XCTAssertEqual(decision, ["id": "abc", "action": "accept", "title": "Collect print"])
+            return Data(#"{"status":"ACCEPTED"}"#.utf8)
+        }
+        await vm.refreshSuggestions()
+        let proposal = try XCTUnwrap(vm.suggestions.first)
+        try await vm.decide(proposal, title: "Collect print ")
+        XCTAssertTrue(vm.suggestions.isEmpty)
+        XCTAssertEqual(vm.dailyTasks, today)
+        XCTAssertEqual(vm.captureMessage, "Saved to All Tasks.")
+        await vm.refreshSuggestions()
+        vm.signOut()
+        XCTAssertTrue(vm.suggestions.isEmpty)
     }
 
     func testLockedRestoreRetriesWithoutSigningOutOrClearingWidget() async {

@@ -158,3 +158,18 @@ extension JSONDecoder {
         return decoder
     }
 }
+
+struct TaskSuggestion: Decodable, Identifiable, Equatable {
+    let id: String
+    let title: String
+    let agent: String
+    let rationale: String
+}
+
+struct SuggestionList: Decodable {
+    let items: [TaskSuggestion]
+}
+
+struct SuggestionDecision: Decodable {
+    let status: String
+}

@@ -18,6 +18,8 @@ final class DashboardViewModel: ObservableObject {
     private var sessionID: UUID
     private let widgetStore: WidgetTaskStore
     private var fetchRevision = 0
+    @Published private(set) var suggestions: [TaskSuggestion] = []
+    private var suggestionRevision = 0
     @Published private(set) var allTasks: [SyncReminder] = []
     @Published private(set) var isLoadingAllTasks = false
     @Published private(set) var allTasksCursor: String?
@@ -439,7 +441,7 @@ final class DashboardViewModel: ObservableObject {
     }
 
     func ownerRequest<Result: Decodable>(_ path: String, body: Data? = nil) async throws -> Result {
-        guard state.authentication == .signedIn, let client = syncService as? ReminderSyncAPIClient else {
+        guard state.authentication == .signedIn, let client = syncService as? any OwnerAPI else {
             throw ReminderSyncAPIError.missingAccessToken
         }
         let current = session
@@ -450,6 +452,37 @@ final class DashboardViewModel: ObservableObject {
         } catch {
             if current == session { handleSessionError(error) }
             throw error
+        }
+    }
+
+    func refreshSuggestions() async {
+        guard state.authentication == .signedIn else { return }
+        suggestionRevision += 1
+        let revision = suggestionRevision
+        do {
+            let result: SuggestionList = try await ownerRequest("suggestions")
+            guard revision == suggestionRevision else { return }
+            suggestions = result.items
+        } catch {
+            // A failed review request must not block Today or erase pending work.
+        }
+    }
+
+    func decide(_ suggestion: TaskSuggestion, title: String?) async throws {
+        var decision = ["id": suggestion.id, "action": title == nil ? "dismiss" : "accept"]
+        if let title { decision["title"] = title.trimmingCharacters(in: .whitespacesAndNewlines) }
+        let body = try JSONEncoder().encode(decision)
+        do {
+            let result: SuggestionDecision = try await ownerRequest("suggestions/decide", body: body)
+            guard result.status == (title == nil ? "DISMISSED" : "ACCEPTED") else {
+                throw ReminderSyncAPIError.invalidResponse
+            }
+            suggestionRevision += 1
+            suggestions.removeAll { $0.id == suggestion.id }
+            if title != nil { captureMessage = "Saved to All Tasks." }
+        } catch ReminderSyncAPIError.serverError(409) {
+            await refreshSuggestions()
+            throw ReminderSyncAPIError.serverError(statusCode: 409)
         }
     }
 
@@ -482,6 +515,8 @@ final class DashboardViewModel: ObservableObject {
 
     private func clearAccountData() {
         publish(nil)
+        suggestionRevision += 1
+        suggestions = []
         clearCaptureFeedback()
         pendingSave = nil
         saving = false
