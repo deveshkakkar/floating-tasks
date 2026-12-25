@@ -48,7 +48,7 @@ struct ContentView: View {
                                 .frame(minHeight: 44)
                         }
                         if !typeSize.isAccessibilitySize { Spacer() }
-                        Button { adding = true } label: { Label("Add task", systemImage: "plus") }
+                        Button { viewModel.clearCaptureFeedback(); adding = true } label: { Label("Add task", systemImage: "plus") }
                             .buttonStyle(.borderedProminent)
                             .buttonBorderShape(.capsule)
                             .controlSize(.large)
@@ -210,6 +210,7 @@ struct ContentView: View {
                 Divider()
             }
         }
+        CaptureFeedback(viewModel: viewModel)
         if viewModel.dailyTasks.isEmpty {
             if viewModel.isLoadingReminders { ProgressView("Loading tasks…") }
             else if viewModel.snapshot != nil { Text("No tasks selected today. New tasks go to All tasks.") }
@@ -295,6 +296,7 @@ private struct AllTasksView: View {
 
     var body: some View {
         List {
+            CaptureFeedback(viewModel: viewModel)
             ForEach(viewModel.allTasks) { task in
                 HStack(spacing: 12) {
                     Button {
@@ -316,7 +318,7 @@ private struct AllTasksView: View {
                 if let message = viewModel.completionErrors[task.id] { Text(message).foregroundStyle(FloatingBrainPalette.danger) }
             }
 
-            if let error = viewModel.allTasksError {
+            if let error = viewModel.allTasksError, viewModel.captureMessage == nil {
                 Text(error)
                     .foregroundStyle(FloatingBrainPalette.danger)
             }
@@ -335,7 +337,7 @@ private struct AllTasksView: View {
             }
         }
         .overlay {
-            if viewModel.allTasks.isEmpty && !viewModel.isLoadingAllTasks {
+            if viewModel.allTasks.isEmpty && !viewModel.isLoadingAllTasks && viewModel.allTasksError == nil && viewModel.captureMessage == nil {
                 ContentUnavailableView("No active tasks", systemImage: "checklist")
             }
         }
@@ -343,6 +345,7 @@ private struct AllTasksView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
+                    viewModel.clearCaptureFeedback()
                     isShowingAddReminder = true
                 } label: {
                     Image(systemName: "plus")
@@ -406,6 +409,28 @@ private struct ArchivedTasksView: View {
 }
 
 @MainActor
+private struct CaptureFeedback: View {
+    @ObservedObject var viewModel: DashboardViewModel
+
+    var body: some View {
+        if let message = viewModel.captureMessage {
+            HStack {
+                Text(message).font(.subheadline)
+                if viewModel.allTasksError != nil {
+                    Button("Retry refresh") { Task { await viewModel.reloadAfterCapture() } }
+                        .disabled(viewModel.isLoadingAllTasks)
+                }
+                Spacer()
+                Button { viewModel.clearCaptureFeedback() } label: {
+                    Label("Dismiss", systemImage: "xmark").labelStyle(.iconOnly)
+                }
+            }
+            .buttonStyle(.borderless)
+        }
+    }
+}
+
+@MainActor
 private struct AddReminderView: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var viewModel: DashboardViewModel
@@ -415,29 +440,33 @@ private struct AddReminderView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Reminder") {
-                    TextField("What do you want to remember?", text: $text, axis: .vertical)
+                Section("Floating Brain · All Tasks") {
+                    TextField("What needs doing?", text: $text, axis: .vertical)
                         .lineLimit(3...6)
+                        .disabled(isSaving)
                 }
 
-                if let error = viewModel.allTasksError {
+                if let error = viewModel.captureError {
                     Text(error)
                         .font(.footnote)
                         .foregroundStyle(FloatingBrainPalette.danger)
                 }
             }
-            .navigationTitle("New Reminder")
+            .interactiveDismissDisabled(isSaving)
+            .navigationTitle("New task")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button("Cancel") { dismiss() }.disabled(isSaving)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Add") {
+                        guard !isSaving else { return }
+                        isSaving = true
                         Task {
-                            isSaving = true
                             if await viewModel.addReminder(text: text) {
                                 dismiss()
+                                await viewModel.reloadAfterCapture()
                             }
                             isSaving = false
                         }

@@ -21,6 +21,10 @@ final class DashboardViewModel: ObservableObject {
     @Published private(set) var allTasks: [SyncReminder] = []
     @Published private(set) var isLoadingAllTasks = false
     @Published private(set) var allTasksCursor: String?
+    @Published private(set) var captureMessage: String?
+    @Published private(set) var captureError: String?
+    private var pendingSave: CapturedTask?
+    private var saving = false
     @Published private(set) var allTasksError: String?
     @Published private(set) var archivedTasks: [ArchivedReminder] = []
     @Published private(set) var archivedTasksError: String?
@@ -293,11 +297,6 @@ final class DashboardViewModel: ObservableObject {
     func loadAllTasksPage(reset: Bool = false) async {
         let current = session
         guard state.authentication == .signedIn, !isLoadingAllTasks else { return }
-        if reset {
-            allTasks = []
-            allTasksCursor = nil
-            allTasksError = nil
-        }
         if !reset, allTasksCursor == nil, !allTasks.isEmpty { return }
 
         isLoadingAllTasks = true
@@ -306,7 +305,8 @@ final class DashboardViewModel: ObservableObject {
         do {
             let page = try await syncService.fetchActiveRemindersPage(limit: 25, cursor: reset ? nil : allTasksCursor)
             guard current == session else { return }
-            allTasks.append(contentsOf: page.items)
+            if reset { allTasks = page.items }
+            else { allTasks.append(contentsOf: page.items) }
             allTasksCursor = page.nextCursor
         } catch {
             guard current == session else { return }
@@ -352,24 +352,44 @@ final class DashboardViewModel: ObservableObject {
     }
 
     func addReminder(text: String) async -> Bool {
+        let title = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty, state.authentication == .signedIn, !saving else { return false }
         let current = session
-        let trimmedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedText.isEmpty else {
-            allTasksError = "Enter a reminder before saving."
-            return false
+        saving = true
+        defer { if session == current { saving = false } }
+        captureError = nil
+        captureMessage = nil
+        let capture: CapturedTask
+        if let pendingSave, pendingSave.text == title {
+            capture = pendingSave
+        } else {
+            capture = CapturedTask(text: title)
+            pendingSave = capture
         }
-
         do {
-            try await syncService.capture(tasks: [CapturedTask(text: trimmedText)])
+            try await syncService.capture(tasks: [capture])
             guard current == session else { return false }
-            await loadAllTasksPage(reset: true)
-            return allTasksError == nil
+            pendingSave = nil
+            captureMessage = "Saved to All Tasks."
+            return true
         } catch {
             guard current == session else { return false }
             handleSessionError(error)
-            allTasksError = error.localizedDescription
+            captureError = error.localizedDescription
             return false
         }
+    }
+
+    func reloadAfterCapture() async {
+        let current = session
+        await loadAllTasksPage(reset: true)
+        guard current == session else { return }
+        captureMessage = allTasksError == nil ? "Saved to All Tasks." : "Saved. Couldn’t refresh the list."
+    }
+
+    func clearCaptureFeedback() {
+        captureError = nil
+        captureMessage = nil
     }
 
     func completeDailyTask(_ task: DailyTask) async {
@@ -447,6 +467,9 @@ final class DashboardViewModel: ObservableObject {
 
     private func clearAccountData() {
         publish(nil)
+        clearCaptureFeedback()
+        pendingSave = nil
+        saving = false
         completing.removeAll()
         completionErrors = [:]
         reminderError = nil

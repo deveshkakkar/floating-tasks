@@ -278,13 +278,22 @@ private final class ForegroundSyncSpy: ReminderSyncService {
 
     func fetchActiveReminders() async throws -> [SyncReminder] { [] }
     func fetchActiveRemindersPage(limit: Int, cursor: String?) async throws -> ReminderPage {
-        ReminderPage(items: [], nextCursor: nil)
+        reads += 1
+        if failRead { throw URLError(.notConnectedToInternet) }
+        return ReminderPage(items: [], nextCursor: nil)
     }
     func fetchArchivedReminders() async throws -> [ArchivedReminder] { [] }
     func checkBackend() async -> BackendDiagnostics { .notChecked }
     func restoreReminder(withID externalID: String) async throws { XCTFail() }
     func completeReminder(withID externalID: String) async throws { completed.append(externalID) }
-    func capture(tasks: [CapturedTask]) async throws { XCTFail() }
+    var reads = 0
+    var failRead = false
+    var failSave = false
+    var saves: [CapturedTask] = []
+    func capture(tasks: [CapturedTask]) async throws {
+        saves.append(contentsOf: tasks)
+        if failSave { throw URLError(.timedOut) }
+    }
 }
 
 @MainActor
@@ -368,6 +377,26 @@ final class CloudDashboardTests: XCTestCase {
         await next.refreshReminderStatus()
         XCTAssertNil(store.snapshot)
         XCTAssertEqual(next.state.authentication, .signedOut)
+    }
+
+    func testLostResponseReusesIDAndFailedReloadOnlyRetriesRead() async {
+        let vm = model()
+        cloud.failSave = true
+        let lost = await vm.addReminder(text: "  Draft  ")
+        XCTAssertFalse(lost)
+        cloud.failSave = false
+        cloud.failRead = true
+        let saved = await vm.addReminder(text: "Draft")
+        XCTAssertTrue(saved)
+        XCTAssertEqual(cloud.saves.count, 2)
+        XCTAssertEqual(cloud.saves.first, cloud.saves.last)
+        await vm.reloadAfterCapture()
+        XCTAssertEqual(vm.captureMessage, "Saved. Couldn’t refresh the list.")
+        cloud.failRead = false
+        await vm.reloadAfterCapture()
+        XCTAssertEqual(cloud.reads, 2)
+        XCTAssertEqual(cloud.saves.count, 2)
+        XCTAssertEqual(vm.captureMessage, "Saved to All Tasks.")
     }
 
     func testLockedRestoreRetriesWithoutSigningOutOrClearingWidget() async {
