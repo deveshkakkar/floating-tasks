@@ -9,49 +9,70 @@ struct ContentView: View {
         _viewModel = StateObject(wrappedValue: viewModel ?? DashboardViewModel())
     }
 
+    @State private var adding = false
+    @Environment(\.dynamicTypeSize) private var typeSize
+
     var body: some View {
         NavigationStack {
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 18) {
                     if viewModel.state.authentication == .signedIn {
-                        dailyTasksCard
-                        if viewModel.state.remindersPermission == .authorized {
-                            overviewCard
-                            syncCard
-                        } else {
-                            Button("Connect Apple Reminders (optional)") {
-                                Task { await viewModel.requestReminderAccess() }
-                            }
-                        }
-                        accountCard
-                    } else if viewModel.state.authentication == .restoring || viewModel.state.authentication == .storageError {
+                        today
+                    } else if viewModel.state.authentication == .signedOut {
+                        Horizon().frame(width: 170, height: 124)
+                        Text("Connect to see today’s tasks")
+                            .font(.system(.largeTitle, design: .serif))
+                        Text("Sign in to Floating Brain. Apple Reminders is optional.")
+                        Button("Sign In") { Task { await viewModel.signIn() } }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.large)
+                    } else {
                         Text(viewModel.state.authentication == .restoring
                              ? "Unlock your phone to restore your session."
                              : "Couldn’t read your saved sign-in from Keychain.")
                         Button("Retry") { Task { await viewModel.refreshReminderStatus() } }
-                    } else {
-                        accountCard
                     }
                     if let error = viewModel.authenticationError {
                         MessageBanner(text: error, symbol: "lock.trianglebadge.exclamationmark.fill", tint: FloatingBrainPalette.danger)
                     }
                 }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(22)
             }
-            .scrollIndicators(.hidden)
-            .background(FloatingBrainPalette.canvas.ignoresSafeArea())
-            .tint(FloatingBrainPalette.brandPrimary)
-            .navigationTitle("Floating Brain")
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    NavigationLink {
-                        DebugInfoView(viewModel: viewModel)
-                    } label: {
-                        Image(systemName: "ladybug.fill")
+            .safeAreaInset(edge: .bottom) {
+                if viewModel.state.authentication == .signedIn {
+                    let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout())
+                    layout {
+                        NavigationLink { AllTasksView(viewModel: viewModel) } label: {
+                            HStack { Text("All tasks"); Image(systemName: "chevron.right").font(.caption) }
+                                .frame(minHeight: 44)
+                        }
+                        if !typeSize.isAccessibilitySize { Spacer() }
+                        Button { adding = true } label: { Label("Add task", systemImage: "plus") }
+                            .buttonStyle(.borderedProminent)
+                            .buttonBorderShape(.capsule)
+                            .controlSize(.large)
                     }
-                    .accessibilityLabel("Open diagnostics")
+                    .font(.headline)
+                    .padding(.horizontal, 22)
+                    .padding(.vertical, 10)
+                    .frame(maxWidth: .infinity)
+                    .background(FloatingBrainPalette.paper)
                 }
+            }
+            .background(FloatingBrainPalette.paper.ignoresSafeArea())
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if viewModel.state.authentication == .signedIn {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        NavigationLink { settings } label: {
+                            Label("Settings", systemImage: "slider.horizontal.3")
+                        }
+                    }
+                }
+            }
+            .sheet(isPresented: $adding) {
+                AddReminderView(viewModel: viewModel).presentationDetents([.medium, .large])
             }
             .task {
                 await viewModel.processPendingCaptures()
@@ -60,32 +81,31 @@ struct ContentView: View {
                 }
             }
         }
+        .tint(FloatingBrainPalette.brandPrimary)
+        .id(viewModel.state.authentication)
     }
 
-    private var overviewCard: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack {
-                Text("Apple Reminders")
-                    .font(.headline)
-                Spacer()
-                StatusPill(
-                    title: viewModel.state.authentication == .signedIn ? "Connected" : "Offline",
-                    color: viewModel.state.authentication == .signedIn ? FloatingBrainPalette.success : FloatingBrainPalette.warning
-                )
-            }
-
-            if viewModel.state.selectedListName != nil {
-                HStack(spacing: 12) {
-                    MetricTile(value: viewModel.state.activeReminderCount, label: "Active", symbol: "circle.fill", tint: FloatingBrainPalette.info)
-                    MetricTile(value: viewModel.state.completedReminderCount, label: "Completed", symbol: "checkmark.circle.fill", tint: FloatingBrainPalette.success)
+    private var settings: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                accountCard
+                if viewModel.state.remindersPermission == .authorized {
+                    syncCard
+                } else if viewModel.state.remindersPermission == .notDetermined {
+                    Button("Connect Apple Reminders (optional)") {
+                        Task { await viewModel.requestReminderAccess() }
+                    }
+                } else {
+                    Link("Manage Reminders access", destination: URL(string: UIApplication.openSettingsURLString)!)
+                }
+                NavigationLink { DebugInfoView(viewModel: viewModel) } label: {
+                    Label("Diagnostics", systemImage: "stethoscope")
                 }
             }
-
-            Divider()
-            StatusRow(title: "Reminders access", value: viewModel.state.remindersPermission.title, systemImage: "checklist")
-            StatusRow(title: "Selected list", value: viewModel.state.selectedListName ?? "Not selected", systemImage: "list.bullet")
+            .padding()
         }
-        .cardSurface()
+        .navigationTitle("Settings")
+        .background(FloatingBrainPalette.canvas)
     }
 
     private var syncCard: some View {
@@ -136,61 +156,64 @@ struct ContentView: View {
                     .foregroundStyle(FloatingBrainPalette.inkSecondary)
             }
 
-            if viewModel.state.remindersPermission != .authorized {
-                Button("Allow Reminders Access") {
-                    Task { await viewModel.requestReminderAccess() }
-                }
-                .frame(maxWidth: .infinity)
-                .buttonStyle(.bordered)
-            } else if viewModel.state.authentication != .signedIn {
-                Text("Connect your cloud account to enable sync.")
-                    .font(.footnote)
-                    .foregroundStyle(FloatingBrainPalette.inkSecondary)
-            }
         }
         .cardSurface()
     }
 
-    private var dailyTasksCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Label("Today's three", systemImage: "sparkles")
-                    .font(.headline)
-                Spacer()
-                NavigationLink("See all") {
-                    DailyTasksView(viewModel: viewModel)
-                }
-                .font(.subheadline.weight(.semibold))
-            }
-
-            if let snapshot = viewModel.snapshot {
-                Text("\(snapshot.selectionDate) · Updated \(snapshot.updatedAt.formatted(date: .abbreviated, time: .shortened))")
-                    .font(.caption)
-            }
-            if let error = viewModel.reminderError {
-                Text(error).foregroundStyle(FloatingBrainPalette.danger)
-                Button("Retry") { Task { await viewModel.refreshReminderStatus() } }
-            }
-            if viewModel.dailyTasks.isEmpty {
-                Text(viewModel.isLoadingReminders ? "Loading tasks…" : viewModel.snapshot == nil ? "Tasks unavailable" : "No tasks selected today.")
-                    .font(.subheadline)
-                    .foregroundStyle(FloatingBrainPalette.inkSecondary)
-            } else {
-                ForEach(Array(viewModel.dailyTasks.enumerated()), id: \.element.id) { index, task in
-                    DailyTaskRow(index: index, task: task, error: viewModel.completionErrors[task.id]) {
-                        Task { await viewModel.completeDailyTask(task) }
+    @ViewBuilder private var today: some View {
+        Text(Date.now, format: .dateTime.weekday(.wide).month(.wide).day())
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(.secondary)
+        HStack(alignment: .bottom) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Today").font(.system(.largeTitle, design: .serif)).accessibilityAddTraits(.isHeader)
+                if let snapshot = viewModel.snapshot {
+                    if !snapshot.tasks.isEmpty && snapshot.tasks.allSatisfy(\.completed) {
+                        Text("Done for today").foregroundStyle(FloatingBrainPalette.success)
+                    }
+                    Text("Updated \(snapshot.updatedAt.formatted(date: .abbreviated, time: .shortened))")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if viewModel.reminderError != nil {
+                        Text("Selection from \(snapshot.selectionDate)").font(.caption)
                     }
                 }
             }
-
-            NavigationLink {
-                AllTasksView(viewModel: viewModel)
-            } label: {
-                Label("Browse all tasks", systemImage: "list.bullet")
-                    .font(.subheadline.weight(.semibold))
+            Spacer()
+            if !typeSize.isAccessibilitySize { Horizon().frame(width: 134, height: 98) }
+        }
+        if let error = viewModel.reminderError {
+            Text(error).foregroundStyle(FloatingBrainPalette.danger)
+            Button("Retry") { Task { await viewModel.refreshReminderStatus() } }
+        }
+        VStack(spacing: 0) {
+            Divider().overlay(FloatingBrainPalette.ink)
+            ForEach(viewModel.dailyTasks) { task in
+                Button {
+                    Task { await viewModel.completeDailyTask(task) }
+                } label: {
+                    HStack(spacing: 14) {
+                        Image(systemName: task.completed ? "checkmark.circle.fill" : "circle")
+                            .font(.title).foregroundStyle(task.completed ? FloatingBrainPalette.success : FloatingBrainPalette.inkSecondary)
+                        Text(task.text).font(.title3).strikethrough(task.completed)
+                            .foregroundStyle(task.completed ? FloatingBrainPalette.inkSecondary : FloatingBrainPalette.ink)
+                            .multilineTextAlignment(.leading)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.vertical, 14).frame(minHeight: 78).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(task.completed)
+                .accessibilityLabel(task.completed ? "Completed \(task.text)" : "Finish \(task.text)")
+                if let error = viewModel.completionErrors[task.id] {
+                    Text(error).foregroundStyle(FloatingBrainPalette.danger)
+                }
+                Divider()
             }
         }
-        .cardSurface()
+        if viewModel.dailyTasks.isEmpty {
+            if viewModel.isLoadingReminders { ProgressView("Loading tasks…") }
+            else if viewModel.snapshot != nil { Text("No tasks selected today. New tasks go to All tasks.") }
+        }
     }
 
     private var accountCard: some View {
@@ -238,63 +261,30 @@ struct ContentView: View {
     }
 }
 
-@MainActor
-private struct DailyTasksView: View {
-    @ObservedObject var viewModel: DashboardViewModel
-
+private struct Horizon: View {
     var body: some View {
-        List {
-            Section {
-                if viewModel.dailyTasks.isEmpty {
-                    Text(viewModel.isLoadingReminders ? "Loading tasks…" : viewModel.snapshot == nil ? "Tasks unavailable" : "No tasks selected today.")
-                        .foregroundStyle(FloatingBrainPalette.inkSecondary)
-                } else {
-                    ForEach(Array(viewModel.dailyTasks.enumerated()), id: \.element.id) { index, task in
-                        DailyTaskRow(index: index, task: task, error: viewModel.completionErrors[task.id]) {
-                            Task { await viewModel.completeDailyTask(task) }
-                        }
-                        .padding(.vertical, 6)
-                    }
-                }
-            } header: {
-                Text("These tasks stay the same until tomorrow")
-            }
+        Canvas { context, size in
+            context.scaleBy(x: size.width / 150, y: size.height / 112)
+            context.fill(Path(ellipseIn: CGRect(x: 65, y: 26, width: 70, height: 70)), with: .color(Color(red: 1, green: 0.81, blue: 0.51)))
+            var hills = Path()
+            hills.move(to: CGPoint(x: 0, y: 99))
+            hills.addQuadCurve(to: CGPoint(x: 83, y: 79), control: CGPoint(x: 48, y: 53))
+            hills.addLine(to: CGPoint(x: 150, y: 99))
+            context.fill(hills, with: .color(.indigo.opacity(0.25)))
+            var ridge = Path()
+            ridge.move(to: CGPoint(x: 30, y: 99))
+            ridge.addCurve(to: CGPoint(x: 150, y: 70), control1: CGPoint(x: 72, y: 95), control2: CGPoint(x: 130, y: 57))
+            ridge.addLine(to: CGPoint(x: 150, y: 99))
+            context.fill(ridge, with: .color(.indigo.opacity(0.8)))
+            var trail = Path()
+            trail.move(to: CGPoint(x: 9, y: 81))
+            trail.addCurve(to: CGPoint(x: 20, y: 52), control1: CGPoint(x: 61, y: 56), control2: CGPoint(x: 26, y: 27))
+            trail.addCurve(to: CGPoint(x: 87, y: 24), control1: CGPoint(x: 14, y: 77), control2: CGPoint(x: 64, y: 58))
+            context.stroke(trail, with: .color(FloatingBrainPalette.brandPrimary), style: StrokeStyle(lineWidth: 1.6, dash: [3, 4]))
+            context.draw(Image(systemName: "paperplane.fill"), at: CGPoint(x: 93, y: 22))
         }
-        .navigationTitle("Today's Tasks")
-    }
-}
-
-private struct DailyTaskRow: View {
-    let index: Int
-    let task: DailyTask
-    let error: String?
-    var onComplete: (() -> Void)?
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            Button {
-                onComplete?()
-            } label: {
-                Image(systemName: task.completed ? "checkmark.circle.fill" : "circle")
-                    .font(.title3)
-                    .foregroundStyle(task.completed ? FloatingBrainPalette.success : FloatingBrainPalette.taskAccent)
-                    .accessibilityLabel(task.completed ? "Completed \(task.text)" : "Finish \(task.text)")
-            }
-            .buttonStyle(.plain)
-            .disabled(task.completed || onComplete == nil)
-
-            Text("\(index + 1)")
-                .font(.headline)
-                .foregroundStyle(task.completed ? FloatingBrainPalette.inkSecondary : FloatingBrainPalette.taskAccent)
-                .frame(width: 28, height: 28)
-                .background((task.completed ? FloatingBrainPalette.inkSecondary : FloatingBrainPalette.taskAccent).opacity(0.12), in: Circle())
-            Text(task.text)
-                .font(.body)
-                .strikethrough(task.completed)
-                .foregroundStyle(task.completed ? FloatingBrainPalette.inkSecondary : FloatingBrainPalette.ink)
-                .padding(.top, 3)
-        }
-        if let error { Text(error).foregroundStyle(FloatingBrainPalette.danger) }
+        .foregroundStyle(FloatingBrainPalette.brandPrimary)
+        .accessibilityHidden(true)
     }
 }
 
@@ -463,45 +453,6 @@ private struct AddReminderView: View {
                 }
             }
         }
-    }
-}
-
-private struct MetricTile: View {
-    let value: Int
-    let label: String
-    let symbol: String
-    let tint: Color
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: symbol)
-                .foregroundStyle(tint)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("\(value)")
-                    .font(.title3.weight(.bold))
-                    .contentTransition(.numericText())
-                Text(label)
-                    .font(.caption)
-                    .foregroundStyle(FloatingBrainPalette.inkSecondary)
-            }
-            Spacer()
-        }
-        .padding(12)
-        .background(tint.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-    }
-}
-
-private struct StatusPill: View {
-    let title: String
-    let color: Color
-
-    var body: some View {
-        Label(title, systemImage: "circle.fill")
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(color)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(color.opacity(0.12), in: Capsule())
     }
 }
 

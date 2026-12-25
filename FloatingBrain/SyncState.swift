@@ -14,7 +14,7 @@ enum PermissionStatus: Equatable {
     }
 }
 
-enum AuthenticationStatus: Equatable {
+enum AuthenticationStatus: Hashable {
     case restoring
     case storageError
     case signedOut

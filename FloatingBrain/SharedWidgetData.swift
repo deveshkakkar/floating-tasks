@@ -4,6 +4,7 @@ import UIKit
 
 enum FloatingBrainPalette {
     static let canvas = adaptive(light: "F6F7FB", dark: "101426")
+    static let paper = adaptive(light: "FFFCF6", dark: "101426")
     static let surface = adaptive(light: "FFFFFF", dark: "1B2238")
     static let surfaceElevated = adaptive(light: "FFFFFF", dark: "252E49")
     static let ink = adaptive(light: "18223F", dark: "F7F8FC")
