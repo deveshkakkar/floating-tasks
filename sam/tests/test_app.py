@@ -368,7 +368,7 @@ class RequestValidationTests(unittest.TestCase):
 
     def test_valid_base64_capture_is_accepted(self):
         class Table:
-            def put_item(self, Item):
+            def put_item(self, Item, ConditionExpression):
                 self.item = Item
 
         payload = {"items": [{"id": "a-b", "text": "Capture", "capturedAt": "2026-08-01T00:00:00Z"}]}
@@ -378,6 +378,66 @@ class RequestValidationTests(unittest.TestCase):
             result = APP.handler(self.event(self.routes[3], encoded, encoded=True), None)
         self.assertEqual(result["statusCode"], 200)
         self.assertEqual(table.item["SK"], "REMINDER#capture:ab")
+
+    def test_capture_retry_keeps_completed_record_and_reports_idempotence(self):
+        class Table:
+            def __init__(self):
+                self.items = {
+                    ("USER#u", "REMINDER#capture:ab"): {
+                        "PK": "USER#u", "SK": "REMINDER#capture:ab",
+                        "status": "COMPLETED", "text": "Original",
+                        "source": "SHARE_EXTENSION",
+                    }
+                }
+                self.writes = 0
+
+            def put_item(self, Item, ConditionExpression):
+                key = (Item["PK"], Item["SK"])
+                if key in self.items and ConditionExpression == "attribute_not_exists(PK)":
+                    error = Exception()
+                    error.response = {"Error": {"Code": "ConditionalCheckFailedException"}}
+                    raise error
+                self.writes += 1
+                self.items[key] = Item
+
+        table = Table()
+        payload = {"items": [{
+            "id": "a-b", "text": "Changed after timeout",
+            "capturedAt": "2026-08-01T00:00:00Z",
+        }]}
+        with patch.object(APP, "TABLE", table):
+            result = APP.capture_handler(self.event(self.routes[3], json.dumps(payload)), None)
+
+        self.assertEqual(result["statusCode"], 200)
+        self.assertEqual(json.loads(result["body"]), {"captured": 0, "idempotent": True})
+        self.assertEqual(table.writes, 0)
+        self.assertEqual(table.items[("USER#u", "REMINDER#capture:ab")]["text"], "Original")
+
+    def test_capture_batch_writes_new_items_and_skips_retries(self):
+        class Table:
+            def __init__(self):
+                self.items = {("USER#u", "REMINDER#capture:old"): {"status": "ACTIVE"}}
+                self.writes = 0
+
+            def put_item(self, Item, ConditionExpression):
+                key = (Item["PK"], Item["SK"])
+                if key in self.items and ConditionExpression == "attribute_not_exists(PK)":
+                    error = Exception()
+                    error.response = {"Error": {"Code": "ConditionalCheckFailedException"}}
+                    raise error
+                self.writes += 1
+                self.items[key] = Item
+
+        table = Table()
+        payload = {"items": [
+            {"id": "old", "text": "Retry", "capturedAt": "2026-08-01T00:00:00Z"},
+            {"id": "new", "text": "New", "capturedAt": "2026-08-01T00:00:00Z"},
+        ]}
+        with patch.object(APP, "TABLE", table):
+            result = APP.capture_handler(self.event(self.routes[3], json.dumps(payload)), None)
+
+        self.assertEqual(json.loads(result["body"]), {"captured": 1, "idempotent": True})
+        self.assertEqual(table.writes, 1)
 
     def test_restore_and_complete_reject_oversized_identifiers(self):
         for route in self.routes[1:3]:

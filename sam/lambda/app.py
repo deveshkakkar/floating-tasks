@@ -486,9 +486,12 @@ def capture_handler(event, _context):
 
     partition_key = f"USER#{user_id}"
     expires_at = int(datetime.now(timezone.utc).timestamp()) + ACTIVE_TTL_SECONDS
+    captured = 0
+    idempotent = 0
     for item in items:
         capture_id = item["id"].replace("-", "")
-        TABLE.put_item(Item={
+        # A retry after a lost response must never reopen a completed task.
+        record = {
             "PK": partition_key,
             "SK": f"REMINDER#capture:{capture_id}",
             "entityType": "REMINDER",
@@ -501,9 +504,20 @@ def capture_handler(event, _context):
             "expiresAt": expires_at,
             "source": "SHARE_EXTENSION",
             "schemaVersion": 1,
-        })
+        }
+        try:
+            TABLE.put_item(Item=record, ConditionExpression="attribute_not_exists(PK)")
+        except Exception as error:
+            if not _is_conditional_write_conflict(error):
+                raise
+            idempotent += 1
+            continue
+        captured += 1
 
-    return response(200, {"captured": len(items)})
+    result = {"captured": captured}
+    if idempotent:
+        result["idempotent"] = True
+    return response(200, result)
 
 
 def _header(event, name):
