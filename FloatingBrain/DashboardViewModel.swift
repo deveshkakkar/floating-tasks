@@ -68,6 +68,8 @@ final class DashboardViewModel: ObservableObject {
         debounceNanoseconds: UInt64 = 2_000_000_000
     ) {
         self.state = state
+        if state.authentication == .restoring { SessionEvent.keychainLocked.record() }
+        if state.authentication == .storageError { SessionEvent.storageFailure.record() }
         self.widgetStore = widgetStore
         sessionID = authenticationSession?.sessionID ?? UUID()
         self.reminderService = reminderService
@@ -433,7 +435,8 @@ final class DashboardViewModel: ObservableObject {
 
     private func handleSessionError(_ error: Error) {
         switch error {
-        case CognitoTokenClientError.invalidGrant, ReminderSyncAPIError.missingAccessToken: break
+        case CognitoTokenClientError.invalidGrant: break
+        case ReminderSyncAPIError.missingAccessToken: SessionEvent.missingCredentials.record()
         default: return
         }
         signOut()

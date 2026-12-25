@@ -25,6 +25,10 @@ struct DebugInfoView: View {
                 DebugRow(title: "Last result", value: syncResultDescription)
             }
 
+            Section("Session history on this device") {
+                Text(SessionEvent.summary()).font(.footnote)
+            }
+
             Section("Errors") {
                 DebugRow(title: "Reminder error", value: viewModel.reminderError ?? "None")
                 DebugRow(title: "Authentication error", value: viewModel.authenticationError ?? "None")
@@ -133,6 +137,7 @@ struct DebugInfoView: View {
             "Bundle ID: \(Bundle.main.bundleIdentifier ?? "Unavailable")",
             "Reminders: \(viewModel.state.remindersPermission.title)",
             "Account: \(viewModel.state.authentication.title)",
+            "Session counts: \(SessionEvent.summary())",
             "Selected list: \(viewModel.state.selectedListName ?? "None")",
             "Active reminders: \(viewModel.state.activeReminderCount)",
             "Completed reminders: \(viewModel.state.completedReminderCount)",

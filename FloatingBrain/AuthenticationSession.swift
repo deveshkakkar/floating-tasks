@@ -53,9 +53,31 @@ final class KeychainAuthenticationSession: AuthenticationSession {
         let refreshToken = try? tokenStore.load()?.refreshToken
         try tokenStore.clear()
         if let revoker, let refreshToken {
-            Task { try? await revoker.revokeRefreshToken(refreshToken) }
+            Task {
+                do { try await revoker.revokeRefreshToken(refreshToken) }
+                catch { await SessionEvent.revocationFailed.record() }
+            }
         }
         sessionID = nil
         state = .signedOut
+    }
+}
+
+/// Device-local aggregate counts only. Never persist OAuth payloads, identifiers or error strings.
+enum SessionEvent: String, CaseIterable {
+    case keychainLocked, storageFailure, missingCredentials
+    case refreshSucceeded, refreshRejected, refreshUnavailable, discardedRefresh
+    case revocationFailed
+
+    @MainActor func record(in defaults: UserDefaults = .standard) {
+        let key = "session.events." + rawValue
+        defaults.set(defaults.integer(forKey: key) + 1, forKey: key)
+    }
+
+    @MainActor static func summary(in defaults: UserDefaults = .standard) -> String {
+        allCases.map { event in
+            let count = defaults.integer(forKey: "session.events." + event.rawValue)
+            return "\(event.rawValue)=\(count)"
+        }.joined(separator: ", ")
     }
 }

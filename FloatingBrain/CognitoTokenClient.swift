@@ -187,7 +187,22 @@ actor CognitoRefreshCoordinator {
     func refresh(using refreshToken: String) async throws -> AuthTokens {
         if let inFlight, inFlightRefreshToken == refreshToken { return try await inFlight.value }
         let refresher = self.refresher
-        let task = Task { try await refresher.refreshAccessToken(using: refreshToken) }
+        let task = Task {
+            do {
+                let tokens = try await refresher.refreshAccessToken(using: refreshToken)
+                await SessionEvent.refreshSucceeded.record()
+                return tokens
+            } catch {
+                let event: SessionEvent
+                switch error {
+                case CognitoTokenClientError.invalidGrant: event = .refreshRejected
+                case CognitoTokenClientError.staleRefresh: event = .discardedRefresh
+                default: event = .refreshUnavailable
+                }
+                await event.record()
+                throw error
+            }
+        }
         inFlight = task
         inFlightRefreshToken = refreshToken
         defer {

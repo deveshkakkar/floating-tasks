@@ -41,3 +41,48 @@ private final class InMemoryTokenStore: TokenStore {
     func load() -> AuthTokens? { tokens }
     func clear() { tokens = nil }
 }
+
+private final class RefreshReply: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(#"{"access_token":"late"}"#.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+extension KeychainTokenStoreTests {
+    @MainActor func testLateRefreshCannotRestoreSignedOutOrReplacedAccount() async throws {
+        let store = InMemoryTokenStore()
+        let config = try CognitoConfiguration(authorizationEndpoint: URL(string: "https://example.invalid/authorize")!,
+                                              tokenEndpoint: URL(string: "https://example.invalid/token")!,
+                                              clientID: "test", redirectURI: "floatingbrain://oauth/callback")
+        let transport = URLSessionConfiguration.ephemeral
+        transport.protocolClasses = [RefreshReply.self]
+        let client = CognitoTokenClient(configuration: config, tokenStore: store, session: URLSession(configuration: transport))
+        for replacement in [nil, try AuthTokens(accessToken: "other", refreshToken: "new")] {
+            store.clear()
+            if let replacement { store.save(replacement) }
+            do {
+                _ = try await client.refreshAccessToken(using: "old")
+                XCTFail("Late refresh wrote to a different session")
+            } catch {
+                XCTAssertEqual(error as? CognitoTokenClientError, .staleRefresh)
+            }
+            XCTAssertEqual(store.load(), replacement)
+        }
+    }
+
+    @MainActor func testDiagnosticsPersistOnlyFixedReasonCounts() {
+        let suite = UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        SessionEvent.refreshRejected.record(in: defaults)
+        SessionEvent.refreshRejected.record(in: defaults)
+        XCTAssertEqual(defaults.persistentDomain(forName: suite) as? [String: Int], ["session.events.refreshRejected": 2])
+        XCTAssertTrue(SessionEvent.summary(in: defaults).contains("refreshRejected=2"))
+    }
+}
