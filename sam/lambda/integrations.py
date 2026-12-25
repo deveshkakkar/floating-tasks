@@ -162,10 +162,14 @@ def agent_handler(event, _context):
     if view not in {"active", "daily"}:
         return response(400, {"error": "invalid_view"})
     if view == "daily":
-        from app import selection_date
+        from app import _current_daily_items, selection_date
         item = TABLE.get_item(Key={"PK": f"USER#{owner}", "SK": f"DAILY#{selection_date()}"}).get("Item")
-        return response(200, {"view": view, "date": item.get("selectionDate") if item else selection_date(), "items": item.get("items", []) if item else [], "nextCursor": None})
-    limit = min(max(int(query.get("limit", 25)), 1), 50)
+        items = _current_daily_items(item, TABLE, f"USER#{owner}") if item else []
+        return response(200, {"view": view, "date": item.get("selectionDate") if item else selection_date(), "items": items, "nextCursor": None})
+    try:
+        limit = min(max(int(query.get("limit", 25)), 1), 50)
+    except (TypeError, ValueError):
+        return response(400, {"error": "invalid_limit"})
     start = query.get("cursor")
     kwargs = {"Limit": limit}
     if Key:

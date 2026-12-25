@@ -148,6 +148,9 @@ Resources:
     Type: AWS::Serverless::HttpApi
     Properties:
       StageName: v1
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 20
+        ThrottlingRateLimit: 10
       Auth:
         Authorizers:
           CognitoAuthorizer:
@@ -161,6 +164,7 @@ Resources:
             AuthorizerPayloadFormatVersion: '2.0'
             EnableSimpleResponses: true
             EnableFunctionDefaultPermissions: true
+            ReauthorizeEvery: 0
             Identity:
               Headers:
                 - Authorization
@@ -249,6 +253,22 @@ Resources:
             Path: /photon/webhook
             Method: POST
 
+
+  IntegrationFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: lambda/
+      Handler: integrations.integration_handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:Query
+                - dynamodb:PutItem
+                - dynamodb:UpdateItem
+              Resource: !GetAtt FloatingBrainTable.Arn
+      Events:
         Integrations:
           Type: HttpApi
           Properties:
@@ -276,6 +296,7 @@ Resources:
             - Effect: Allow
               Action:
                 - dynamodb:GetItem
+                - dynamodb:UpdateItem
                 - dynamodb:Query
               Resource: !GetAtt FloatingBrainTable.Arn
       Events:
@@ -297,6 +318,7 @@ Resources:
         - Statement:
             - Effect: Allow
               Action: dynamodb:GetItem
+                - dynamodb:UpdateItem
               Resource: !GetAtt FloatingBrainTable.Arn
 
   DailySelectionScheduleRole:
