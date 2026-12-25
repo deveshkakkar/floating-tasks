@@ -170,3 +170,10 @@ Idempotency-Key: print-order-42
 ```
 
 Titles and optional rationales are plain text, at most 500 characters each. Pending items stay out of active and daily feeds. Only an owner can decide what enters All Tasks.
+
+Owner review uses the same Cognito access token as the iPhone task list.
+`GET /v1/suggestions` returns pending proposals. Send the proposal ID with
+`"action": "accept"` and an optional edited title, or `"action": "dismiss"`,
+to `POST /v1/suggestions/decide`. A repeated decision returns the original
+status. A competing decision returns 409. Accepted tasks enter All Tasks
+and become eligible at the next selection without touching Apple Reminders.

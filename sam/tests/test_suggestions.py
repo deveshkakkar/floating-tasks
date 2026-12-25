@@ -56,3 +56,41 @@ class SuggestionTests(unittest.TestCase):
             self.event["body"] = json.dumps(body)
             self.assertEqual(suggestions.submit(self.event, None)["statusCode"], 400)
         self.assertFalse(self.table.items)
+
+    def test_accept_edits_atomically_and_never_recreates_task(self):
+        from unittest.mock import MagicMock
+        self.table.name = "tasks"
+        self.table.meta = MagicMock()
+        proposal = json.loads(suggestions.submit(self.event, None)["body"])
+        event = {"requestContext": {"http": {"method": "POST"}, "authorizer": {"jwt": {"claims": {"sub": "other"}}}},
+                 "body": json.dumps({**proposal, "action": "accept", "title": "Edited"})}
+        self.assertEqual(suggestions.review(event, None)["statusCode"], 404)
+        event["requestContext"]["authorizer"]["jwt"]["claims"]["sub"] = "owner"
+        self.assertEqual(suggestions.review(event, None)["statusCode"], 200)
+        transaction = self.table.meta.client.transact_write_items
+        update, put = transaction.call_args.kwargs["TransactItems"]
+        self.assertEqual(update["Update"]["ConditionExpression"], "#status = :pending")
+        self.assertEqual(put["Put"]["ConditionExpression"], "attribute_not_exists(PK)")
+        task = put["Put"]["Item"]
+        self.assertEqual(task["text"], "Edited")
+        self.assertEqual(task["source"], "AI")
+        self.assertNotIn("expiresAt", task)
+        self.assertEqual(task["SK"], "REMINDER#ai:" + proposal["id"])
+        next(iter(self.table.items.values())).update(status="ACCEPTED", decisionTitle="Edited")
+        self.assertEqual(suggestions.review(event, None)["statusCode"], 200)
+        event["body"] = json.dumps({**proposal, "action": "dismiss"})
+        self.assertEqual(suggestions.review(event, None)["statusCode"], 409)
+        transaction.assert_called_once()
+
+    def test_dismiss_only_updates_proposal_and_agent_cannot_review(self):
+        from unittest.mock import MagicMock
+        self.table.name = "tasks"
+        self.table.meta = MagicMock()
+        proposal = json.loads(suggestions.submit(self.event, None)["body"])
+        self.assertEqual(suggestions.review(self.event, None)["statusCode"], 401)
+        event = {"requestContext": {"http": {"method": "POST"}, "authorizer": {"jwt": {"claims": {"sub": "owner"}}}},
+                 "body": json.dumps({**proposal, "action": "dismiss"})}
+        self.assertEqual(suggestions.review(event, None)["statusCode"], 200)
+        writes = self.table.meta.client.transact_write_items.call_args.kwargs["TransactItems"]
+        self.assertEqual(len(writes), 1)
+        self.assertEqual(writes[0]["Update"]["ExpressionAttributeValues"][":decision"], "DISMISSED")

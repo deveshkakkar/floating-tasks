@@ -314,6 +314,38 @@ Resources:
             Auth:
               Authorizer: AgentAuthorizer
 
+  SuggestionReviewFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: lambda/
+      Handler: suggestions.review
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:Query
+                - dynamodb:PutItem
+                - dynamodb:UpdateItem
+              Resource: !GetAtt FloatingBrainTable.Arn
+      Events:
+        Pending:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FloatingBrainHttpApi
+            Path: /suggestions
+            Method: GET
+            Auth:
+              Authorizer: CognitoAuthorizer
+        Decide:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FloatingBrainHttpApi
+            Path: /suggestions/decide
+            Method: POST
+            Auth:
+              Authorizer: CognitoAuthorizer
+
   SuggestionFunction:
     Type: AWS::Serverless::Function
     Properties:
