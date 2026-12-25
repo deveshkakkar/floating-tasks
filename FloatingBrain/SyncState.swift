@@ -15,11 +15,15 @@ enum PermissionStatus: Equatable {
 }
 
 enum AuthenticationStatus: Equatable {
+    case restoring
+    case storageError
     case signedOut
     case signedIn
 
     var title: String {
         switch self {
+        case .storageError: "Keychain unavailable"
+        case .restoring: "Waiting for unlock"
         case .signedOut: "Not connected"
         case .signedIn: "Connected"
         }

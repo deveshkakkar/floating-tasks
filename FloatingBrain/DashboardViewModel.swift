@@ -11,7 +11,13 @@ final class DashboardViewModel: ObservableObject {
     @Published private(set) var foregroundSyncEnabled: Bool
     @Published private(set) var reminderError: String?
     @Published private(set) var authenticationError: String?
-    @Published private(set) var dailyTasks: [DailyTask] = []
+    @Published private(set) var snapshot: DailySnapshot?
+    var dailyTasks: [DailyTask] { snapshot?.tasks ?? [] }
+    @Published private(set) var completionErrors: [String: String] = [:]
+    private var completing = Set<String>()
+    private var sessionID: UUID
+    private let widgetStore: WidgetTaskStore
+    private var fetchRevision = 0
     @Published private(set) var allTasks: [SyncReminder] = []
     @Published private(set) var isLoadingAllTasks = false
     @Published private(set) var allTasksCursor: String?
@@ -51,10 +57,13 @@ final class DashboardViewModel: ObservableObject {
         syncService: any ReminderSyncService = UnconfiguredReminderSyncService(),
         signInService: any SignInService = UnconfiguredSignInService(),
         authenticationSession: (any AuthenticationSession)? = nil,
+        widgetStore: WidgetTaskStore = WidgetTaskStore(),
         foregroundSyncDefaults: UserDefaults? = nil,
         debounceNanoseconds: UInt64 = 2_000_000_000
     ) {
         self.state = state
+        self.widgetStore = widgetStore
+        sessionID = authenticationSession?.sessionID ?? UUID()
         self.reminderService = reminderService
         self.taskNotificationScheduler = taskNotificationScheduler
         self.syncService = syncService
@@ -64,6 +73,16 @@ final class DashboardViewModel: ObservableObject {
         self.debounceNanoseconds = debounceNanoseconds
         foregroundSyncEnabled = state.authentication == .signedIn
             && foregroundSyncDefaults?.bool(forKey: Self.foregroundKey) == true
+        restoreSnapshot()
+    }
+
+    private func restoreSnapshot() {
+        guard state.authentication != .restoring, state.authentication != .storageError, let cached = widgetStore.snapshot else { return }
+        if state.authentication == .signedIn && cached.sessionID == sessionID {
+            snapshot = cached
+        } else {
+            publish(nil)
+        }
     }
 
     func setForegroundSyncEnabled(_ enabled: Bool) {
@@ -113,7 +132,17 @@ final class DashboardViewModel: ObservableObject {
 
     func refreshReminderStatus() async {
         state.remindersPermission = reminderService.authorizationStatus()
-        guard state.remindersPermission == .authorized else { return }
+        if state.authentication == .restoring || state.authentication == .storageError, let authenticationSession {
+            do {
+                state.authentication = try authenticationSession.restore() == .signedIn ? .signedIn : .signedOut
+                sessionID = authenticationSession.sessionID ?? UUID()
+                foregroundSyncEnabled = state.authentication == .signedIn && foregroundSyncDefaults?.bool(forKey: Self.foregroundKey) == true
+                restoreSnapshot()
+            } catch {
+                state.authentication = .restoreFailure(error)
+                return
+            }
+        }
         await loadReminderList()
     }
 
@@ -132,7 +161,6 @@ final class DashboardViewModel: ObservableObject {
     }
 
     func loadReminderList() async {
-        guard state.remindersPermission == .authorized else { return }
         guard !isLoadingReminders else { return }
         isLoadingReminders = true
         reminderError = nil
@@ -141,23 +169,34 @@ final class DashboardViewModel: ObservableObject {
             if foregroundPending { scheduleForegroundSync() }
         }
 
-        clearPublishedDailyTasks()
-
-        do {
-            let snapshot = try await reminderService.readFloatingBrainList()
-            state.selectedListName = snapshot.listName
-            state.activeReminderCount = snapshot.activeCount
-            state.completedReminderCount = snapshot.completedCount
-
-            if state.authentication == .signedIn {
-                let selectedTasks = try await loadDailyTasksFromServer()
-                try? await taskNotificationScheduler.scheduleDailyTaskNotification(for: selectedTasks)
-            } else {
-                dailyTasks = []
-                try? await taskNotificationScheduler.scheduleDailyTaskNotification(for: [])
+        let current = session
+        if state.authentication == .signedIn {
+            do {
+                let tasks = try await loadDailyTasksFromServer()
+                if state.remindersPermission == .authorized {
+                    try? await taskNotificationScheduler.scheduleDailyTaskNotification(for: tasks)
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                guard current == session else { return }
+                handleSessionError(error)
+                reminderError = error.localizedDescription
             }
+        } else {
+            try? await taskNotificationScheduler.scheduleDailyTaskNotification(for: [])
+        }
+
+        guard current == session, state.remindersPermission == .authorized else { return }
+        do {
+            let list = try await reminderService.readFloatingBrainList()
+            guard current == session else { return }
+            state.selectedListName = list.listName
+            state.activeReminderCount = list.activeCount
+            state.completedReminderCount = list.completedCount
         } catch {
-            reminderError = error.localizedDescription
+            guard current == session else { return }
+            reminderError = reminderError ?? error.localizedDescription
         }
     }
 
@@ -226,16 +265,18 @@ final class DashboardViewModel: ObservableObject {
     func processPendingCaptures() async {
         guard state.authentication == .signedIn else { return }
 
+        let current = session
         let inbox = CaptureInbox()
         let captures = inbox.pending()
         guard !captures.isEmpty else { return }
 
         do {
             try await syncService.capture(tasks: captures)
+            guard current == session else { return }
             inbox.remove(ids: Set(captures.map(\.id)))
-            let selectedTasks = try await loadDailyTasksFromServer()
-            try? await taskNotificationScheduler.scheduleDailyTaskNotification(for: selectedTasks)
+            _ = try await loadDailyTasksFromServer()
         } catch {
+            if current == session { handleSessionError(error) }
             // Keep captures queued for the next refresh when the network is unavailable.
         }
     }
@@ -244,10 +285,13 @@ final class DashboardViewModel: ObservableObject {
         guard !isCheckingBackend else { return }
         isCheckingBackend = true
         defer { isCheckingBackend = false }
-        backendDiagnostics = await syncService.checkBackend()
+        let current = session
+        let result = await syncService.checkBackend()
+        if current == session { backendDiagnostics = result }
     }
 
     func loadAllTasksPage(reset: Bool = false) async {
+        let current = session
         guard state.authentication == .signedIn, !isLoadingAllTasks else { return }
         if reset {
             allTasks = []
@@ -261,49 +305,54 @@ final class DashboardViewModel: ObservableObject {
         defer { isLoadingAllTasks = false }
         do {
             let page = try await syncService.fetchActiveRemindersPage(limit: 25, cursor: reset ? nil : allTasksCursor)
+            guard current == session else { return }
             allTasks.append(contentsOf: page.items)
             allTasksCursor = page.nextCursor
         } catch {
+            guard current == session else { return }
+            handleSessionError(error)
             allTasksError = error.localizedDescription
         }
     }
 
     func loadArchivedTasks() async {
+        let current = session
         guard state.authentication == .signedIn, !isLoadingArchivedTasks else { return }
         isLoadingArchivedTasks = true
         archivedTasksError = nil
         defer { isLoadingArchivedTasks = false }
         do {
-            archivedTasks = try await syncService.fetchArchivedReminders()
+            let items = try await syncService.fetchArchivedReminders()
+            guard current == session else { return }
+            archivedTasks = items
         } catch {
+            guard current == session else { return }
+            handleSessionError(error)
             archivedTasksError = error.localizedDescription
         }
     }
 
     func restoreArchivedTask(_ task: ArchivedReminder) async {
+        let current = session
         do {
             try await syncService.restoreReminder(withID: task.externalID)
+            guard current == session else { return }
             archivedTasks.removeAll { $0.id == task.id }
             await loadAllTasksPage(reset: true)
         } catch {
+            guard current == session else { return }
+            handleSessionError(error)
             archivedTasksError = error.localizedDescription
         }
     }
 
     func completeAllTask(_ task: SyncReminder) async {
         guard !task.completed else { return }
-        do {
-            try await syncService.completeReminder(withID: task.externalID)
-            allTasks = allTasks.map { current in
-                guard current.id == task.id else { return current }
-                return SyncReminder(externalID: current.externalID, text: current.text, completed: true, createdAt: current.createdAt, modifiedAt: current.modifiedAt, dueAt: current.dueAt, priority: current.priority)
-            }
-        } catch {
-            allTasksError = error.localizedDescription
-        }
+        await complete(id: task.id, source: task.source)
     }
 
     func addReminder(text: String) async -> Bool {
+        let current = session
         let trimmedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedText.isEmpty else {
             allTasksError = "Enter a reminder before saving."
@@ -312,9 +361,12 @@ final class DashboardViewModel: ObservableObject {
 
         do {
             try await syncService.capture(tasks: [CapturedTask(text: trimmedText)])
+            guard current == session else { return false }
             await loadAllTasksPage(reset: true)
             return allTasksError == nil
         } catch {
+            guard current == session else { return false }
+            handleSessionError(error)
             allTasksError = error.localizedDescription
             return false
         }
@@ -322,29 +374,60 @@ final class DashboardViewModel: ObservableObject {
 
     func completeDailyTask(_ task: DailyTask) async {
         guard !task.completed else { return }
+        await complete(id: task.id, source: task.source)
+    }
+
+    private func complete(id: String, source: String?) async {
+        guard state.authentication == .signedIn, completing.insert(id).inserted else { return }
+        let current = session
+        defer { if current == session { completing.remove(id) } }
+        completionErrors[id] = nil
         do {
-            try await reminderService.completeReminder(withID: task.id)
-            let updatedTasks = dailyTasks.map { current in
-                guard current.id == task.id else { return current }
-                var completed = current
-                completed.completed = true
-                return completed
+            if source == "APPLE_REMINDERS" {
+                try await reminderService.completeReminder(withID: id)
+            } else {
+                do {
+                    try await syncService.completeReminder(withID: id)
+                } catch ReminderSyncAPIError.serverError(409) where source == nil {
+                    // Legacy selections omit origin. The completion endpoint rejects Apple IDs.
+                    guard current == session else { return }
+                    try await reminderService.completeReminder(withID: id)
+                }
             }
-            publishDailyTasks(updatedTasks)
+            guard current == session else { return }
+            if let index = allTasks.firstIndex(where: { $0.id == id }) {
+                allTasks[index].completed = true
+            }
+            if var updated = snapshot, let index = updated.tasks.firstIndex(where: { $0.id == id }) {
+                updated.tasks[index].completed = true
+                publish(updated)
+            }
         } catch {
-            reminderError = error.localizedDescription
+            guard current == session else { return }
+            handleSessionError(error)
+            completionErrors[id] = error.localizedDescription
         }
+    }
+
+    private func handleSessionError(_ error: Error) {
+        switch error {
+        case CognitoTokenClientError.invalidGrant, ReminderSyncAPIError.missingAccessToken: break
+        default: return
+        }
+        signOut()
+        authenticationError = error.localizedDescription
     }
 
     func signIn() async {
         authenticationError = nil
         do {
-            _ = try await signInService.signIn()
+            let tokens = try await signInService.signIn()
+            session += 1
+            sessionID = tokens.sessionID
+            clearAccountData()
             state.authentication = .signedIn
-            if state.remindersPermission == .authorized {
-                await loadReminderList()
-                await processPendingCaptures()
-            }
+            await refreshReminderStatus()
+            await processPendingCaptures()
         } catch {
             authenticationError = error.localizedDescription
         }
@@ -353,40 +436,60 @@ final class DashboardViewModel: ObservableObject {
     func signOut() {
         session += 1
         setForegroundSyncEnabled(false)
-        try? authenticationSession?.signOut()
+        do { try authenticationSession?.signOut() }
+        catch {
+            authenticationError = error.localizedDescription
+            return
+        }
         state.authentication = .signedOut
-        dailyTasks = []
+        clearAccountData()
+    }
+
+    private func clearAccountData() {
+        publish(nil)
+        completing.removeAll()
+        completionErrors = [:]
+        reminderError = nil
+        isLoadingReminders = false
+        isLoadingAllTasks = false
+        isLoadingArchivedTasks = false
+        state.result = .never
+        state.selectedListName = nil
+        state.activeReminderCount = 0
+        state.completedReminderCount = 0
+        backendDiagnostics = .notChecked
         allTasks = []
         allTasksCursor = nil
         allTasksError = nil
         archivedTasks = []
         archivedTasksError = nil
-        WidgetTaskStore().save([])
-        WidgetCenter.shared.reloadAllTimelines()
-        Task {
-            try? await taskNotificationScheduler.scheduleDailyTaskNotification(for: [])
+        if state.authentication == .signedOut {
+            Task {
+                try? await taskNotificationScheduler.scheduleDailyTaskNotification(for: [])
+            }
         }
     }
 
     private func loadDailyTasksFromServer() async throws -> [SyncReminder] {
-        clearPublishedDailyTasks()
-        let reminders = try await syncService.fetchDailyReminders()
+        fetchRevision += 1
+        let revision = fetchRevision
+        let current = session
+        let selection = try await syncService.fetchDailySelection()
+        guard current == session, revision == fetchRevision else { throw CancellationError() }
+        let checked = Set(dailyTasks.filter(\.completed).map(\.id))
+        let reminders = selection.items.sorted { $0.slot < $1.slot }.map { $0.reminder }
         let tasks = reminders.map {
-            DailyTask(id: $0.externalID, text: $0.text, priority: $0.priority)
+            DailyTask(id: $0.id, text: $0.text, priority: $0.priority,
+                      completed: $0.completed || (snapshot?.selectionDate == selection.date && checked.contains($0.id)),
+                      source: $0.source)
         }
-        publishDailyTasks(tasks)
-        return reminders
+        publish(DailySnapshot(sessionID: sessionID, selectionDate: selection.date, updatedAt: Date(), tasks: tasks))
+        return reminders.filter { reminder in tasks.contains { $0.id == reminder.id && !$0.completed } }
     }
 
-    private func clearPublishedDailyTasks() {
-        dailyTasks = []
-        WidgetTaskStore().save([])
-        WidgetCenter.shared.reloadAllTimelines()
-    }
-
-    private func publishDailyTasks(_ tasks: [DailyTask]) {
-        dailyTasks = tasks
-        WidgetTaskStore().save(tasks.map { WidgetTask(id: $0.id, text: $0.text, priority: $0.priority, completed: $0.completed) })
+    private func publish(_ value: DailySnapshot?) {
+        snapshot = value
+        widgetStore.snapshot = value
         WidgetCenter.shared.reloadAllTimelines()
     }
 }

@@ -125,8 +125,15 @@ def validate_reminder_fields(item):
 
 
 def active_reminder_items(records):
-    return [
-        {
+    items = []
+    for record in records:
+        if not (
+            record.get("status") == "ACTIVE"
+            and isinstance(record.get("text"), str)
+            and record["text"].strip()
+        ):
+            continue
+        item = {
             "externalId": record["SK"].removeprefix("REMINDER#"),
             "text": record["text"],
             "completed": False,
@@ -135,9 +142,10 @@ def active_reminder_items(records):
             "dueAt": record.get("dueAt"),
             "priority": int(record.get("priority", 0)),
         }
-        for record in records
-        if record.get("status") == "ACTIVE" and isinstance(record.get("text"), str) and record["text"].strip()
-    ]
+        if record.get("source") is not None:
+            item["source"] = record["source"]
+        items.append(item)
+    return items
 
 
 def deleted_reminder_items(records):
@@ -197,6 +205,7 @@ def daily_selection_items(user_id, date_key, reminders, recent_selections=()):
             "externalId": item["externalId"],
             "text": item["text"],
             "priority": item["priority"],
+            **({"source": item["source"]} if item.get("source") is not None else {}),
         }
         for index, item in enumerate(candidates[:3], start=1)
     ]
@@ -288,12 +297,40 @@ def daily_handler(event, _context):
         return response(401, {"error": "unauthorized"})
 
     item = ensure_daily_selection(user_id)
+    response_items = _current_daily_items(item, TABLE, f"USER#{user_id}")
     return response(200, {
         "date": item["selectionDate"],
         "generatedAt": item["generatedAt"],
         "source": "server",
-        "items": item.get("items", []),
+        "items": response_items,
     })
+
+
+def _current_daily_items(selection, table, partition_key):
+    """Overlay current reminder state onto a stable daily selection.
+
+    Daily membership and slot order come from the persisted selection. A later
+    Apple sync can complete one of those reminders, so the response reflects
+    that state without replacing the day's task.
+    """
+    result = []
+    for item in selection.get("items", [])[:3]:
+        merged = dict(item)
+        result.append(merged)
+        external_id = item.get("externalId")
+        if not isinstance(external_id, str):
+            continue
+        current = table.get_item(
+            Key={"PK": partition_key, "SK": f"REMINDER#{external_id}"},
+            ConsistentRead=True,
+        ).get("Item")
+        if not current:
+            continue
+        merged["text"] = current.get("text", item.get("text"))
+        merged["completed"] = current.get("status") == "COMPLETED"
+        if current.get("source") is not None:
+            merged["source"] = current["source"]
+    return result
 
 
 def scheduled_daily_handler(_event, _context):

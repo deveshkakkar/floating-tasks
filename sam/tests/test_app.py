@@ -435,6 +435,14 @@ class ActiveReminderTests(unittest.TestCase):
         key = {"PK": "USER#u", "SK": "REMINDER#task-1"}
         self.assertEqual(APP.decode_cursor(APP.encode_cursor(key)), key)
 
+    def test_active_items_expose_source_when_present(self):
+        items = APP.active_reminder_items([
+            {"SK": "REMINDER#cloud", "status": "ACTIVE", "text": "Cloud", "source": "PHOTON"},
+            {"SK": "REMINDER#apple", "status": "ACTIVE", "text": "Apple", "source": "APPLE_REMINDERS"},
+        ])
+
+        self.assertEqual([item["source"] for item in items], ["PHOTON", "APPLE_REMINDERS"])
+
     def test_invalid_cursor_is_rejected(self):
         self.assertIsNone(APP.decode_cursor("not-a-cursor"))
 
@@ -574,6 +582,63 @@ class DailySelectionTests(unittest.TestCase):
         self.assertIn('"source": "server"', result["body"])
         self.assertIn('"externalId": "one"', result["body"])
         self.assertIn('"priority": 1', result["body"])
+
+    def test_cloud_completion_keeps_slots_and_account_partition(self):
+        reads = []
+
+        class CloudTable:
+            def get_item(self, Key, ConsistentRead):
+                reads.append((Key["PK"], Key["SK"], ConsistentRead))
+                if Key["SK"] == "REMINDER#capture:1":
+                    return {"Item": {"source": "SHARE_EXTENSION", "status": "COMPLETED"}}
+                return {}
+
+        selection = {"items": [
+            {"slot": 1, "externalId": "capture:1", "text": "First"},
+            {"slot": 2, "externalId": "missing", "text": "Second"},
+        ]}
+        items = APP._current_daily_items(selection, CloudTable(), "USER#test")
+        self.assertEqual(reads, [("USER#test", "REMINDER#capture:1", True),
+                                 ("USER#test", "REMINDER#missing", True)])
+        self.assertEqual(items[0], dict(selection["items"][0], completed=True, source="SHARE_EXTENSION"))
+        self.assertEqual(items[1], selection["items"][1])
+        self.assertNotIn("completed", selection["items"][0])
+
+    def test_daily_endpoint_overlays_current_completion_and_source(self):
+        class ExistingSelectionTable:
+            def get_item(self, **kwargs):
+                if kwargs.get("Key", {}).get("SK") == "REMINDER#one":
+                    return {"Item": {
+                        "SK": "REMINDER#one",
+                        "status": "COMPLETED",
+                        "text": "Renamed",
+                        "source": "APPLE_REMINDERS",
+                        "priority": 1,
+                    }}
+                return {"Item": {
+                    "selectionDate": "2026-08-18",
+                    "generatedAt": "2026-08-18T06:00:00Z",
+                    "items": [{"slot": 1, "externalId": "one", "text": "Old", "priority": 1}],
+                }}
+
+        original_table = APP.TABLE
+        APP.TABLE = ExistingSelectionTable()
+        try:
+            result = APP.daily_handler({
+                "requestContext": {"authorizer": {"jwt": {"claims": {"sub": "u"}}}}
+            }, None)
+        finally:
+            APP.TABLE = original_table
+
+        payload = json.loads(result["body"])
+        self.assertEqual(payload["items"], [{
+            "slot": 1,
+            "externalId": "one",
+            "text": "Renamed",
+            "priority": 1,
+            "completed": True,
+            "source": "APPLE_REMINDERS",
+        }])
 
     def test_timezone_controls_the_selection_date(self):
         from datetime import datetime, timezone

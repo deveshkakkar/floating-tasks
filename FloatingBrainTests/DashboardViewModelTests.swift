@@ -77,7 +77,8 @@ private final class MockReminderAccessService: ReminderAccessService {
         return items
     }
 
-    func completeReminder(withID externalID: String) async throws {}
+    var completed: [String] = []
+    func completeReminder(withID externalID: String) async throws { completed.append(externalID) }
 }
 
 @MainActor
@@ -265,9 +266,14 @@ private final class ForegroundSyncSpy: ReminderSyncService {
         return result
     }
 
-    func fetchDailyReminders() async throws -> [SyncReminder] {
-        XCTFail("A foreground upload must not request a daily selection")
-        return []
+    var daily: (@MainActor () throws -> DailySelectionResponse)?
+    var completed: [String] = []
+    func fetchDailySelection() async throws -> DailySelectionResponse {
+        guard let daily else {
+            XCTFail("A foreground upload must not request a daily selection")
+            throw URLError(.badServerResponse)
+        }
+        return try await daily()
     }
 
     func fetchActiveReminders() async throws -> [SyncReminder] { [] }
@@ -277,6 +283,132 @@ private final class ForegroundSyncSpy: ReminderSyncService {
     func fetchArchivedReminders() async throws -> [ArchivedReminder] { [] }
     func checkBackend() async -> BackendDiagnostics { .notChecked }
     func restoreReminder(withID externalID: String) async throws { XCTFail() }
-    func completeReminder(withID externalID: String) async throws { XCTFail() }
+    func completeReminder(withID externalID: String) async throws { completed.append(externalID) }
     func capture(tasks: [CapturedTask]) async throws { XCTFail() }
+}
+
+@MainActor
+final class CloudDashboardTests: XCTestCase {
+    private let suite = "cloud-tests." + UUID().uuidString
+    private let cloud = ForegroundSyncSpy()
+    private let apple = MockReminderAccessService(status: .denied, snapshot: nil)
+    private let account = TestSession()
+    private var store: WidgetTaskStore { WidgetTaskStore(defaults: UserDefaults(suiteName: suite)) }
+
+    override func tearDown() async throws {
+        UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
+    }
+
+    private func model() -> DashboardViewModel {
+        DashboardViewModel(state: SyncState(authentication: .signedIn), reminderService: apple,
+                           taskNotificationScheduler: MockTaskNotificationScheduler(),
+                           syncService: cloud, authenticationSession: account, widgetStore: store)
+    }
+
+    private func selection(date: String = "2026-12-24") -> DailySelectionResponse {
+        DailySelectionResponse(date: date, generatedAt: Date(), items: [
+            DailySelectionItem(slot: 1, source: "SHARE_EXTENSION", completed: false, externalID: "one", text: "Cloud", priority: 0),
+            DailySelectionItem(slot: 2, source: "APPLE_REMINDERS", completed: false, externalID: "two", text: "Local", priority: 0)
+        ])
+    }
+
+    func testCloudOnlyCompletionSurvivesOfflineRelaunchAndClearsOnSignOut() async throws {
+        cloud.daily = { [selection = selection()] in selection }
+        let first = model()
+        await first.refreshReminderStatus()
+        XCTAssertFalse(apple.didReadList)
+        XCTAssertFalse(apple.requestedAccess)
+        await first.completeDailyTask(try XCTUnwrap(first.dailyTasks.first))
+        XCTAssertEqual(cloud.completed, ["one"])
+        XCTAssertEqual(apple.completed, [])
+        cloud.daily = { throw URLError(.notConnectedToInternet) }
+        let second = model()
+        await second.refreshReminderStatus()
+        XCTAssertEqual(second.dailyTasks.first?.completed, true)
+        XCTAssertEqual(store.snapshot?.tasks, first.dailyTasks)
+        XCTAssertEqual(second.state.authentication, .signedIn)
+        second.signOut()
+        XCTAssertNil(store.snapshot)
+        XCTAssertTrue(second.dailyTasks.isEmpty)
+    }
+
+    func testBothViewsRouteBySourceAndPreserveSlots() async throws {
+        apple.status = .authorized // No local list. Cloud selection still loads.
+        let data = selection()
+        cloud.daily = { data }
+        let vm = model()
+        await vm.refreshReminderStatus()
+        await vm.completeAllTask(data.items[1].reminder)
+        await vm.completeAllTask(data.items[0].reminder)
+        XCTAssertEqual(apple.completed, ["two"])
+        XCTAssertEqual(cloud.completed, ["one"])
+        XCTAssertEqual(vm.dailyTasks.map(\.completed), [true, true])
+        await vm.refreshReminderStatus()
+        XCTAssertEqual(vm.dailyTasks.map(\.id), ["one", "two"])
+        XCTAssertEqual(vm.dailyTasks.map(\.completed), [true, true])
+        cloud.daily = { [next = selection(date: "2026-12-25")] in next }
+        await vm.refreshReminderStatus()
+        XCTAssertEqual(vm.dailyTasks.map(\.completed), [false, false])
+    }
+
+    func testDifferentSessionAndLateFetchCannotExposeSnapshot() async {
+        let data = selection()
+        cloud.daily = { data }
+        let first = model()
+        await first.refreshReminderStatus()
+        XCTAssertNotNil(store.snapshot)
+        account.sessionID = UUID()
+        let next = model()
+        XCTAssertTrue(next.dailyTasks.isEmpty)
+        XCTAssertNil(store.snapshot)
+        cloud.daily = { [weak next] in
+            next?.signOut()
+            return data
+        }
+        await next.refreshReminderStatus()
+        XCTAssertNil(store.snapshot)
+        XCTAssertEqual(next.state.authentication, .signedOut)
+    }
+
+    func testLockedRestoreRetriesWithoutSigningOutOrClearingWidget() async {
+        let data = selection()
+        cloud.daily = { data }
+        let first = model()
+        await first.refreshReminderStatus()
+        account.locked = true
+        let retry = DashboardViewModel(state: SyncState(authentication: .restoring), reminderService: apple,
+                                       taskNotificationScheduler: MockTaskNotificationScheduler(),
+                                       syncService: cloud, authenticationSession: account, widgetStore: store)
+        await retry.refreshReminderStatus()
+        XCTAssertEqual(retry.state.authentication, .restoring)
+        XCTAssertTrue(retry.dailyTasks.isEmpty)
+        XCTAssertEqual(store.snapshot?.tasks.count, 2)
+        account.locked = false
+        cloud.daily = { throw URLError(.notConnectedToInternet) }
+        await retry.refreshReminderStatus()
+        XCTAssertEqual(retry.state.authentication, .signedIn)
+        XCTAssertEqual(retry.dailyTasks.count, 2)
+    }
+
+    func testRejectedGrantDisconnectsButTemporaryFailureDoesNot() async {
+        let vm = model()
+        cloud.daily = { throw CognitoTokenClientError.serverError(statusCode: 503) }
+        await vm.refreshReminderStatus()
+        XCTAssertEqual(vm.state.authentication, .signedIn)
+        cloud.daily = { throw CognitoTokenClientError.invalidGrant }
+        await vm.refreshReminderStatus()
+        XCTAssertEqual(vm.state.authentication, .signedOut)
+        XCTAssertNotNil(vm.authenticationError)
+    }
+}
+
+private final class TestSession: AuthenticationSession {
+    var sessionID: UUID? = UUID()
+    var state: AuthenticationState = .signedIn
+    var locked = false
+    func restore() throws -> AuthenticationState {
+        if locked { throw KeychainTokenStoreError.unexpectedStatus(-25308) }
+        return state
+    }
+    func signOut() throws { state = .signedOut }
 }

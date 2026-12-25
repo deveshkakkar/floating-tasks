@@ -3,6 +3,11 @@ Transform: AWS::Serverless-2016-10-31
 Description: Floating Brain development environment.
 
 Parameters:
+  RefreshTokenDays:
+    Type: Number
+    Default: 30
+    AllowedValues: [30, 180]
+    Description: Keep 30 for normal deployments. Use 180 only on a test client to evaluate longer sessions.
   CallbackURL:
     Type: String
     Default: floatingbrain://oauth/callback
@@ -91,6 +96,10 @@ Resources:
       UserPoolId: !Ref FloatingBrainUserPool
       ClientName: floating-brain-ios
       GenerateSecret: false
+      EnableTokenRevocation: true
+      RefreshTokenValidity: !Ref RefreshTokenDays
+      TokenValidityUnits:
+        RefreshToken: days
       AllowedOAuthFlowsUserPoolClient: true
       AllowedOAuthFlows:
         - code

@@ -2,6 +2,11 @@ import XCTest
 @testable import FloatingBrain
 
 final class KeychainTokenStoreTests: XCTestCase {
+    func testOnlyLockedKeychainSuggestsUnlocking() {
+        XCTAssertEqual(AuthenticationStatus.restoreFailure(KeychainTokenStoreError.unexpectedStatus(-25308)), .restoring)
+        XCTAssertEqual(AuthenticationStatus.restoreFailure(KeychainTokenStoreError.unexpectedStatus(-34018)), .storageError)
+    }
+
     func testEmptyAccessTokensAreRejected() {
         XCTAssertThrowsError(try AuthTokens(accessToken: "")) { error in
             XCTAssertEqual(error as? KeychainTokenStoreError, .invalidToken)
@@ -25,7 +30,7 @@ final class KeychainTokenStoreTests: XCTestCase {
         try session.signOut()
 
         XCTAssertEqual(session.state, .signedOut)
-        XCTAssertNil(try store.load())
+        XCTAssertNil(store.load())
     }
 }
 

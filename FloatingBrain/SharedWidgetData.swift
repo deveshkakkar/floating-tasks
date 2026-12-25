@@ -45,13 +45,15 @@ struct DailyTask: Codable, Equatable, Identifiable {
     let id: String
     let text: String
     let priority: Int
+    let source: String?
     var completed: Bool = false
 
     enum CodingKeys: String, CodingKey {
-        case id, text, priority, completed
+        case id, text, priority, completed, source
     }
 
-    init(id: String, text: String, priority: Int, completed: Bool = false) {
+    init(id: String, text: String, priority: Int = 0, completed: Bool = false, source: String? = nil) {
+        self.source = source
         self.id = id
         self.text = text
         self.priority = priority
@@ -60,6 +62,7 @@ struct DailyTask: Codable, Equatable, Identifiable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        source = try container.decodeIfPresent(String.self, forKey: .source)
         id = try container.decode(String.self, forKey: .id)
         text = try container.decode(String.self, forKey: .text)
         priority = try container.decode(Int.self, forKey: .priority)
@@ -67,30 +70,13 @@ struct DailyTask: Codable, Equatable, Identifiable {
     }
 }
 
-struct WidgetTask: Codable, Equatable, Identifiable {
-    let id: String
-    let text: String
-    let priority: Int
-    var completed: Bool = false
+typealias WidgetTask = DailyTask
 
-    enum CodingKeys: String, CodingKey {
-        case id, text, priority, completed
-    }
-
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        id = try container.decode(String.self, forKey: .id)
-        text = try container.decode(String.self, forKey: .text)
-        priority = try container.decode(Int.self, forKey: .priority)
-        completed = try container.decodeIfPresent(Bool.self, forKey: .completed) ?? false
-    }
-
-    init(id: String, text: String, priority: Int = 0, completed: Bool = false) {
-        self.id = id
-        self.text = text
-        self.priority = priority
-        self.completed = completed
-    }
+struct DailySnapshot: Codable {
+    let sessionID: UUID
+    let selectionDate: String
+    let updatedAt: Date
+    var tasks: [DailyTask]
 }
 
 final class WidgetTaskStore {
@@ -103,16 +89,17 @@ final class WidgetTaskStore {
         self.defaults = defaults ?? .standard
     }
 
-    func save(_ tasks: [WidgetTask]) {
-        guard let data = try? JSONEncoder().encode(tasks) else { return }
-        defaults.set(data, forKey: Self.key)
-    }
-
-    func load() -> [WidgetTask] {
-        guard let data = defaults.data(forKey: Self.key),
-              let tasks = try? JSONDecoder().decode([WidgetTask].self, from: data) else {
-            return []
+    var snapshot: DailySnapshot? {
+        get {
+            guard let data = defaults.data(forKey: Self.key) else { return nil }
+            return try? JSONDecoder().decode(DailySnapshot.self, from: data)
         }
-        return tasks
+        set {
+            if let newValue, let data = try? JSONEncoder().encode(newValue) {
+                defaults.set(data, forKey: Self.key)
+            } else {
+                defaults.removeObject(forKey: Self.key)
+            }
+        }
     }
 }

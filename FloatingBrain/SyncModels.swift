@@ -3,7 +3,8 @@ import Foundation
 struct SyncReminder: Codable, Equatable, Identifiable {
     let externalID: String
     let text: String
-    let completed: Bool
+    var completed: Bool
+    var source: String? = nil
     let createdAt: Date?
     let modifiedAt: Date?
     let dueAt: Date?
@@ -14,7 +15,7 @@ struct SyncReminder: Codable, Equatable, Identifiable {
     enum CodingKeys: String, CodingKey {
         case externalID = "externalId"
         case text
-        case completed
+        case completed, source
         case createdAt
         case modifiedAt
         case dueAt
@@ -47,12 +48,14 @@ struct DailySelectionResponse: Decodable, Equatable {
 
 struct DailySelectionItem: Decodable, Equatable {
     let slot: Int
+    let source: String?
+    let completed: Bool?
     let externalID: String
     let text: String
     let priority: Int
 
     enum CodingKeys: String, CodingKey {
-        case slot
+        case slot, source, completed
         case externalID = "externalId"
         case text
         case priority
@@ -62,7 +65,8 @@ struct DailySelectionItem: Decodable, Equatable {
         SyncReminder(
             externalID: externalID,
             text: text,
-            completed: false,
+            completed: completed ?? false,
+            source: source,
             createdAt: nil,
             modifiedAt: nil,
             dueAt: nil,

@@ -4,6 +4,7 @@ import WidgetKit
 struct FloatingBrainWidgetEntry: TimelineEntry {
     let date: Date
     let tasks: [WidgetTask]
+    var updatedAt: Date?
 }
 
 struct FloatingBrainWidgetProvider: TimelineProvider {
@@ -18,12 +19,17 @@ struct FloatingBrainWidgetProvider: TimelineProvider {
         )
     }
 
+    private func currentEntry() -> FloatingBrainWidgetEntry {
+        let snapshot = WidgetTaskStore().snapshot
+        return FloatingBrainWidgetEntry(date: Date(), tasks: snapshot?.tasks ?? [], updatedAt: snapshot?.updatedAt)
+    }
+
     func getSnapshot(in context: Context, completion: @escaping (FloatingBrainWidgetEntry) -> Void) {
-        completion(FloatingBrainWidgetEntry(date: Date(), tasks: WidgetTaskStore().load().prefix(3).map { $0 }))
+        completion(currentEntry())
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<FloatingBrainWidgetEntry>) -> Void) {
-        let entry = FloatingBrainWidgetEntry(date: Date(), tasks: WidgetTaskStore().load().prefix(3).map { $0 })
+        let entry = currentEntry()
         let nextRefresh = Calendar.current.date(byAdding: .minute, value: 30, to: Date()) ?? Date().addingTimeInterval(1800)
         completion(Timeline(entries: [entry], policy: .after(nextRefresh)))
     }
@@ -42,8 +48,11 @@ struct FloatingBrainWidgetView: View {
                     .lineLimit(1)
             }
 
+            if let updated = entry.updatedAt {
+                Text(updated, format: .dateTime.month().day().hour().minute()).font(.caption2)
+            }
             if entry.tasks.isEmpty {
-                Text("Open the app to sync your tasks.")
+                Text(entry.updatedAt == nil ? "Open Floating Brain to get started." : "No tasks selected.")
                     .font(.caption)
                     .foregroundStyle(FloatingBrainPalette.inkSecondary)
             } else {

@@ -13,11 +13,28 @@ struct ContentView: View {
         NavigationStack {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 16) {
-                    hero
-                    overviewCard
-                    dailyTasksCard
-                    syncCard
-                    accountCard
+                    if viewModel.state.authentication == .signedIn {
+                        dailyTasksCard
+                        if viewModel.state.remindersPermission == .authorized {
+                            overviewCard
+                            syncCard
+                        } else {
+                            Button("Connect Apple Reminders (optional)") {
+                                Task { await viewModel.requestReminderAccess() }
+                            }
+                        }
+                        accountCard
+                    } else if viewModel.state.authentication == .restoring || viewModel.state.authentication == .storageError {
+                        Text(viewModel.state.authentication == .restoring
+                             ? "Unlock your phone to restore your session."
+                             : "Couldn’t read your saved sign-in from Keychain.")
+                        Button("Retry") { Task { await viewModel.refreshReminderStatus() } }
+                    } else {
+                        accountCard
+                    }
+                    if let error = viewModel.authenticationError {
+                        MessageBanner(text: error, symbol: "lock.trianglebadge.exclamationmark.fill", tint: FloatingBrainPalette.danger)
+                    }
                 }
                 .padding(.horizontal, 20)
                 .padding(.vertical, 16)
@@ -37,7 +54,6 @@ struct ContentView: View {
                 }
             }
             .task {
-                await viewModel.refreshReminderStatus()
                 await viewModel.processPendingCaptures()
                 await SyncIntentHandler.shared.register {
                     await viewModel.syncNow()
@@ -46,41 +62,10 @@ struct ContentView: View {
         }
     }
 
-    private var hero: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Label("PRIVATE SYNC", systemImage: "lock.fill")
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(.white.opacity(0.78))
-                Spacer()
-                Image(systemName: "sparkles")
-                    .font(.title3.weight(.semibold))
-                    .foregroundStyle(.white.opacity(0.9))
-            }
-            Text("A quieter way to remember what matters.")
-                .font(.system(.title2, design: .rounded).weight(.bold))
-                .foregroundStyle(.white)
-            Text("Keep your Floating Brain list ready for the apartment dashboard.")
-                .font(.subheadline)
-                .foregroundStyle(.white.opacity(0.78))
-        }
-        .padding(22)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            LinearGradient(
-                colors: [FloatingBrainPalette.brandDeep, FloatingBrainPalette.brandViolet],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            ),
-            in: RoundedRectangle(cornerRadius: 26, style: .continuous)
-        )
-        .shadow(color: FloatingBrainPalette.brandDeep.opacity(0.18), radius: 16, y: 8)
-    }
-
     private var overviewCard: some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack {
-                Text("Today at a glance")
+                Text("Apple Reminders")
                     .font(.headline)
                 Spacer()
                 StatusPill(
@@ -89,20 +74,16 @@ struct ContentView: View {
                 )
             }
 
-            HStack(spacing: 12) {
-                MetricTile(value: viewModel.state.activeReminderCount, label: "Active", symbol: "circle.fill", tint: FloatingBrainPalette.info)
-                MetricTile(value: viewModel.state.completedReminderCount, label: "Completed", symbol: "checkmark.circle.fill", tint: FloatingBrainPalette.success)
+            if viewModel.state.selectedListName != nil {
+                HStack(spacing: 12) {
+                    MetricTile(value: viewModel.state.activeReminderCount, label: "Active", symbol: "circle.fill", tint: FloatingBrainPalette.info)
+                    MetricTile(value: viewModel.state.completedReminderCount, label: "Completed", symbol: "checkmark.circle.fill", tint: FloatingBrainPalette.success)
+                }
             }
 
             Divider()
             StatusRow(title: "Reminders access", value: viewModel.state.remindersPermission.title, systemImage: "checklist")
             StatusRow(title: "Selected list", value: viewModel.state.selectedListName ?? "Not selected", systemImage: "list.bullet")
-            if let reminderError = viewModel.reminderError {
-                MessageBanner(text: reminderError, symbol: "exclamationmark.triangle.fill", tint: FloatingBrainPalette.danger)
-            }
-            if let authenticationError = viewModel.authenticationError {
-                MessageBanner(text: authenticationError, symbol: "lock.trianglebadge.exclamationmark.fill", tint: FloatingBrainPalette.danger)
-            }
         }
         .cardSurface()
     }
@@ -123,7 +104,7 @@ struct ContentView: View {
                             .font(.subheadline)
                             .foregroundStyle(FloatingBrainPalette.inkSecondary)
                     } else if !viewModel.isSyncing {
-                        Text("Your private cloud copy stays up to date.")
+                        Text("Sync this Apple Reminders list with Floating Brain.")
                             .font(.subheadline)
                             .foregroundStyle(FloatingBrainPalette.inkSecondary)
                     }
@@ -182,13 +163,21 @@ struct ContentView: View {
                 .font(.subheadline.weight(.semibold))
             }
 
+            if let snapshot = viewModel.snapshot {
+                Text("\(snapshot.selectionDate) · Updated \(snapshot.updatedAt.formatted(date: .abbreviated, time: .shortened))")
+                    .font(.caption)
+            }
+            if let error = viewModel.reminderError {
+                Text(error).foregroundStyle(FloatingBrainPalette.danger)
+                Button("Retry") { Task { await viewModel.refreshReminderStatus() } }
+            }
             if viewModel.dailyTasks.isEmpty {
-                Text("Sync your tasks to choose today's three.")
+                Text(viewModel.isLoadingReminders ? "Loading tasks…" : viewModel.snapshot == nil ? "Tasks unavailable" : "No tasks selected today.")
                     .font(.subheadline)
                     .foregroundStyle(FloatingBrainPalette.inkSecondary)
             } else {
                 ForEach(Array(viewModel.dailyTasks.enumerated()), id: \.element.id) { index, task in
-                    DailyTaskRow(index: index, task: task) {
+                    DailyTaskRow(index: index, task: task, error: viewModel.completionErrors[task.id]) {
                         Task { await viewModel.completeDailyTask(task) }
                     }
                 }
@@ -208,7 +197,7 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 12) {
             Label("Account", systemImage: "person.crop.circle")
                 .font(.headline)
-            Text(viewModel.state.authentication == .signedIn ? "Your account is securely connected." : "Sign in to sync reminders to your private dashboard.")
+            Text(viewModel.state.authentication == .signedIn ? "Your account is securely connected." : "Sign in to see your tasks. Apple Reminders is optional.")
                 .font(.subheadline)
                 .foregroundStyle(FloatingBrainPalette.inkSecondary)
             if viewModel.state.authentication == .signedIn {
@@ -257,11 +246,11 @@ private struct DailyTasksView: View {
         List {
             Section {
                 if viewModel.dailyTasks.isEmpty {
-                    Text("Sync your tasks to choose today's three.")
+                    Text(viewModel.isLoadingReminders ? "Loading tasks…" : viewModel.snapshot == nil ? "Tasks unavailable" : "No tasks selected today.")
                         .foregroundStyle(FloatingBrainPalette.inkSecondary)
                 } else {
                     ForEach(Array(viewModel.dailyTasks.enumerated()), id: \.element.id) { index, task in
-                        DailyTaskRow(index: index, task: task) {
+                        DailyTaskRow(index: index, task: task, error: viewModel.completionErrors[task.id]) {
                             Task { await viewModel.completeDailyTask(task) }
                         }
                         .padding(.vertical, 6)
@@ -278,6 +267,7 @@ private struct DailyTasksView: View {
 private struct DailyTaskRow: View {
     let index: Int
     let task: DailyTask
+    let error: String?
     var onComplete: (() -> Void)?
 
     var body: some View {
@@ -288,7 +278,7 @@ private struct DailyTaskRow: View {
                 Image(systemName: task.completed ? "checkmark.circle.fill" : "circle")
                     .font(.title3)
                     .foregroundStyle(task.completed ? FloatingBrainPalette.success : FloatingBrainPalette.taskAccent)
-                    .accessibilityLabel(task.completed ? "Completed" : "Finish task")
+                    .accessibilityLabel(task.completed ? "Completed \(task.text)" : "Finish \(task.text)")
             }
             .buttonStyle(.plain)
             .disabled(task.completed || onComplete == nil)
@@ -304,6 +294,7 @@ private struct DailyTaskRow: View {
                 .foregroundStyle(task.completed ? FloatingBrainPalette.inkSecondary : FloatingBrainPalette.ink)
                 .padding(.top, 3)
         }
+        if let error { Text(error).foregroundStyle(FloatingBrainPalette.danger) }
     }
 }
 
@@ -325,13 +316,14 @@ private struct AllTasksView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(task.completed)
-                    .accessibilityLabel(task.completed ? "Completed" : "Finish task")
+                    .accessibilityLabel(task.completed ? "Completed \(task.text)" : "Finish \(task.text)")
 
                     Text(task.text)
                         .strikethrough(task.completed)
                         .foregroundStyle(task.completed ? FloatingBrainPalette.inkSecondary : FloatingBrainPalette.ink)
                         .padding(.vertical, 6)
                 }
+                if let message = viewModel.completionErrors[task.id] { Text(message).foregroundStyle(FloatingBrainPalette.danger) }
             }
 
             if let error = viewModel.allTasksError {

@@ -9,11 +9,13 @@ enum KeychainTokenStoreError: Error, Equatable {
 struct AuthTokens: Equatable {
     let accessToken: String
     let refreshToken: String?
+    let sessionID: UUID
 
-    init(accessToken: String, refreshToken: String? = nil) throws {
+    init(accessToken: String, refreshToken: String? = nil, sessionID: UUID = UUID()) throws {
         guard !accessToken.isEmpty else { throw KeychainTokenStoreError.invalidToken }
         self.accessToken = accessToken
         self.refreshToken = refreshToken
+        self.sessionID = sessionID
     }
 }
 
@@ -66,7 +68,9 @@ final class KeychainTokenStore: TokenStore {
         }
 
         let payload = try JSONDecoder().decode(TokenPayload.self, from: data)
-        return try AuthTokens(accessToken: payload.accessToken, refreshToken: payload.refreshToken)
+        let tokens = try AuthTokens(accessToken: payload.accessToken, refreshToken: payload.refreshToken, sessionID: payload.sessionID ?? UUID())
+        if payload.sessionID == nil { try save(tokens) }
+        return tokens
     }
 
     func clear() throws {
@@ -89,9 +93,11 @@ final class KeychainTokenStore: TokenStore {
 private struct TokenPayload: Codable {
     let accessToken: String
     let refreshToken: String?
+    let sessionID: UUID?
 
     init(tokens: AuthTokens) {
         accessToken = tokens.accessToken
         refreshToken = tokens.refreshToken
+        sessionID = tokens.sessionID
     }
 }

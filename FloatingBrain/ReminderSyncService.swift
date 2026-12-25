@@ -3,7 +3,7 @@ import Foundation
 protocol ReminderSyncService {
     func sync(reminders: [SyncReminder], listName: String) async -> SyncResult
     func fetchActiveReminders() async throws -> [SyncReminder]
-    func fetchDailyReminders() async throws -> [SyncReminder]
+    func fetchDailySelection() async throws -> DailySelectionResponse
     func checkBackend() async -> BackendDiagnostics
     func fetchActiveRemindersPage(limit: Int, cursor: String?) async throws -> ReminderPage
     func fetchArchivedReminders() async throws -> [ArchivedReminder]
@@ -26,7 +26,7 @@ struct UnconfiguredReminderSyncService: ReminderSyncService {
         throw ReminderSyncAPIError.missingAccessToken
     }
 
-    func fetchDailyReminders() async throws -> [SyncReminder] {
+    func fetchDailySelection() async throws -> DailySelectionResponse {
         throw ReminderSyncAPIError.missingAccessToken
     }
 

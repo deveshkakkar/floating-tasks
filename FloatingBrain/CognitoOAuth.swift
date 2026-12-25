@@ -9,6 +9,10 @@ struct CognitoConfiguration: Equatable {
     let redirectURI: String
     let scopes: [String]
 
+    var revocationEndpoint: URL {
+        tokenEndpoint.deletingLastPathComponent().appendingPathComponent("revoke")
+    }
+
     init(authorizationEndpoint: URL, tokenEndpoint: URL, clientID: String, redirectURI: String, scopes: [String] = ["openid", "email"]) throws {
         guard !clientID.isEmpty, !redirectURI.isEmpty else {
             throw CognitoOAuthError.invalidConfiguration

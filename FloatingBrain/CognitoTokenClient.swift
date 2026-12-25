@@ -35,6 +35,18 @@ struct CognitoTokenRequestBuilder {
         return request
     }
 
+    func buildRevokeTokenRequest(refreshToken: String) throws -> URLRequest {
+        guard !refreshToken.isEmpty else { throw CognitoTokenClientError.invalidResponse }
+        var request = URLRequest(url: configuration.revocationEndpoint)
+        request.httpMethod = "POST"
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        request.httpBody = formEncoded([
+            ("token", refreshToken),
+            ("client_id", configuration.clientID)
+        ]).data(using: .utf8)
+        return request
+    }
+
     private func formEncoded(_ values: [(String, String)]) -> String {
         values.map { "\($0.0.urlFormEncoded)=\($0.1.urlFormEncoded)" }.joined(separator: "&")
     }
@@ -43,6 +55,8 @@ struct CognitoTokenRequestBuilder {
 enum CognitoTokenClientError: LocalizedError, Equatable {
     case invalidResponse
     case serverError(statusCode: Int)
+    case invalidGrant
+    case staleRefresh
     case transport(String)
 
     var errorDescription: String? {
@@ -51,6 +65,10 @@ enum CognitoTokenClientError: LocalizedError, Equatable {
             "Cognito returned an invalid token response."
         case let .serverError(statusCode):
             "Cognito sign-in failed with status \(statusCode)."
+        case .invalidGrant:
+            "Your session expired. Sign in again to reconnect."
+        case .staleRefresh:
+            "The saved session changed before it could be refreshed."
         case let .transport(message):
             message
         }
@@ -77,6 +95,11 @@ struct CognitoTokenClient {
                 throw CognitoTokenClientError.invalidResponse
             }
             guard (200...299).contains(httpResponse.statusCode) else {
+                if httpResponse.statusCode == 400,
+                   let payload = try? JSONDecoder().decode(CognitoErrorResponse.self, from: data),
+                   payload.error == "invalid_grant" {
+                    throw CognitoTokenClientError.invalidGrant
+                }
                 throw CognitoTokenClientError.serverError(statusCode: httpResponse.statusCode)
             }
 
@@ -102,16 +125,28 @@ struct CognitoTokenClient {
                 throw CognitoTokenClientError.invalidResponse
             }
             guard (200...299).contains(httpResponse.statusCode) else {
+                if httpResponse.statusCode == 400,
+                   let payload = try? JSONDecoder().decode(CognitoErrorResponse.self, from: data),
+                   payload.error == "invalid_grant" {
+                    throw CognitoTokenClientError.invalidGrant
+                }
                 throw CognitoTokenClientError.serverError(statusCode: httpResponse.statusCode)
             }
 
             let tokenResponse = try JSONDecoder().decode(CognitoTokenResponse.self, from: data)
-            let tokens = try AuthTokens(
-                accessToken: tokenResponse.accessToken,
-                refreshToken: tokenResponse.refreshToken ?? refreshToken
-            )
-            try tokenStore.save(tokens)
-            return tokens
+            return try await MainActor.run {
+                let currentTokens = try tokenStore.load()
+                guard let currentTokens, currentTokens.refreshToken == refreshToken else {
+                    throw CognitoTokenClientError.staleRefresh
+                }
+                let tokens = try AuthTokens(
+                    accessToken: tokenResponse.accessToken,
+                    refreshToken: tokenResponse.refreshToken ?? refreshToken,
+                    sessionID: currentTokens.sessionID
+                )
+                try tokenStore.save(tokens)
+                return tokens
+            }
         } catch let error as CognitoTokenClientError {
             throw error
         } catch let error as KeychainTokenStoreError {
@@ -120,13 +155,50 @@ struct CognitoTokenClient {
             throw CognitoTokenClientError.transport(error.localizedDescription)
         }
     }
+
+    func revokeRefreshToken(_ refreshToken: String) async throws {
+        let request = try CognitoTokenRequestBuilder(configuration: configuration).buildRevokeTokenRequest(refreshToken: refreshToken)
+        let (_, response) = try await session.data(for: request)
+        guard let httpResponse = response as? HTTPURLResponse else { throw CognitoTokenClientError.invalidResponse }
+        guard (200...299).contains(httpResponse.statusCode) else {
+            throw CognitoTokenClientError.serverError(statusCode: httpResponse.statusCode)
+        }
+    }
 }
 
 protocol CognitoTokenRefreshing {
     func refreshAccessToken(using refreshToken: String) async throws -> AuthTokens
 }
 
+protocol CognitoTokenRevoking {
+    func revokeRefreshToken(_ refreshToken: String) async throws
+}
+
 extension CognitoTokenClient: CognitoTokenRefreshing {}
+extension CognitoTokenClient: CognitoTokenRevoking {}
+
+actor CognitoRefreshCoordinator {
+    private let refresher: any CognitoTokenRefreshing
+    private var inFlight: Task<AuthTokens, Error>?
+    private var inFlightRefreshToken: String?
+
+    init(refresher: any CognitoTokenRefreshing) { self.refresher = refresher }
+
+    func refresh(using refreshToken: String) async throws -> AuthTokens {
+        if let inFlight, inFlightRefreshToken == refreshToken { return try await inFlight.value }
+        let refresher = self.refresher
+        let task = Task { try await refresher.refreshAccessToken(using: refreshToken) }
+        inFlight = task
+        inFlightRefreshToken = refreshToken
+        defer {
+            if inFlightRefreshToken == refreshToken {
+                inFlight = nil
+                inFlightRefreshToken = nil
+            }
+        }
+        return try await task.value
+    }
+}
 
 private struct CognitoTokenResponse: Decodable {
     let accessToken: String
@@ -136,6 +208,10 @@ private struct CognitoTokenResponse: Decodable {
         case accessToken = "access_token"
         case refreshToken = "refresh_token"
     }
+}
+
+private struct CognitoErrorResponse: Decodable {
+    let error: String
 }
 
 private extension String {

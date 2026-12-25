@@ -13,8 +13,10 @@ struct FloatingBrainApp: App {
         let tokenStore = KeychainTokenStore()
         let authenticationSession = KeychainAuthenticationSession(tokenStore: tokenStore)
         var initialState = SyncState()
-        if (try? authenticationSession.restore()) == .signedIn {
-            initialState.authentication = .signedIn
+        do {
+            initialState.authentication = try authenticationSession.restore() == .signedIn ? .signedIn : .signedOut
+        } catch {
+            initialState.authentication = .restoreFailure(error)
         }
 
         if let deployment = FloatingBrainEnvironment.deployment {
@@ -25,6 +27,7 @@ struct FloatingBrainApp: App {
                 presentationAnchorProvider: Self.presentationAnchor
             )
             let tokenClient = CognitoTokenClient(configuration: configuration, tokenStore: tokenStore)
+            authenticationSession.revoker = tokenClient
             let signInService: any SignInService = CognitoSignInCoordinator(
                 authorizationProvider: authenticator,
                 tokenExchanger: tokenClient
@@ -56,12 +59,15 @@ struct FloatingBrainApp: App {
         .backgroundTask(.appRefresh(BackgroundSyncScheduler.identifier)) {
             BackgroundSyncScheduler.logRunStarted()
             await viewModel.refreshReminderStatus()
-            await viewModel.syncNow()
+            if await viewModel.state.canSync { await viewModel.syncNow() }
             BackgroundSyncScheduler.logRunFinished()
             BackgroundSyncScheduler.schedule()
         }
         .onChange(of: scenePhase, initial: true) { _, phase in
             viewModel.setForegroundActive(phase == .active)
+            if phase == .active {
+                Task { await viewModel.refreshReminderStatus() }
+            }
             if phase == .background {
                 BackgroundSyncScheduler.schedule()
             }

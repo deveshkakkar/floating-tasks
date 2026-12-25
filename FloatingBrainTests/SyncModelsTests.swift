@@ -83,9 +83,9 @@ final class SyncModelsTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         let tasks = [WidgetTask(id: "task-1", text: "Walk the dog", priority: 1)]
-        WidgetTaskStore(defaults: defaults).save(tasks)
+        WidgetTaskStore(defaults: defaults).snapshot = DailySnapshot(sessionID: UUID(), selectionDate: "2026-12-24", updatedAt: Date(), tasks: tasks)
 
-        XCTAssertEqual(WidgetTaskStore(defaults: defaults).load(), tasks)
+        XCTAssertEqual(WidgetTaskStore(defaults: defaults).snapshot?.tasks, tasks)
     }
 
     func testExistingTaskDataDefaultsToNotCompleted() throws {

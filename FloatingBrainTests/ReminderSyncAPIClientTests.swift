@@ -30,6 +30,46 @@ final class ReminderSyncAPIClientTests: XCTestCase {
         XCTAssertEqual(body.completedItems, [completed])
     }
 
+    func testRequestSeparatesActiveAndCompletedReminders() throws {
+        let active = SyncReminder(externalID: "active", text: "Keep", completed: false, createdAt: nil, modifiedAt: nil, dueAt: nil, priority: 0)
+        let completed = SyncReminder(externalID: "completed", text: "Done", completed: true, createdAt: nil, modifiedAt: nil, dueAt: nil, priority: 0)
+        let request = try ReminderSyncAPIRequestBuilder(baseURL: URL(string: "https://api.example.com")!).build(
+            reminders: [active, completed], listName: "Floating Brain", accessToken: "access-token"
+        )
+
+        let body = try XCTUnwrap(request.httpBody)
+        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        let activeItems = try XCTUnwrap(payload["items"] as? [[String: Any]])
+        let completedItems = try XCTUnwrap(payload["completedItems"] as? [[String: Any]])
+
+        XCTAssertEqual(activeItems.compactMap { $0["externalId"] as? String }, ["active"])
+        XCTAssertEqual(completedItems.compactMap { $0["externalId"] as? String }, ["completed"])
+    }
+
+    func testRequestPreservesSuppliedSyncIdentityAcrossRetries() throws {
+        let syncID = UUID(uuidString: "AE1D5D14-F717-4E70-B30C-5D53C24977FE")!
+        let generatedAt = Date(timeIntervalSince1970: 1_700_000_000)
+        let builder = ReminderSyncAPIRequestBuilder(baseURL: URL(string: "https://api.example.com")!)
+
+        let first = try builder.build(
+            reminders: [],
+            listName: "Floating Brain",
+            accessToken: "access-token",
+            syncID: syncID,
+            generatedAt: generatedAt
+        )
+        let retry = try builder.build(
+            reminders: [],
+            listName: "Floating Brain",
+            accessToken: "access-token",
+            syncID: syncID,
+            generatedAt: generatedAt
+        )
+
+        XCTAssertEqual(first.httpBody, retry.httpBody)
+        XCTAssertTrue(String(decoding: first.httpBody ?? Data(), as: UTF8.self).contains(syncID.uuidString))
+    }
+
     func testEmptyAccessTokenIsRejectedBeforeCreatingRequest() {
         XCTAssertThrowsError(
             try ReminderSyncAPIRequestBuilder(baseURL: URL(string: "https://api.example.com")!).build(
@@ -115,6 +155,7 @@ final class ReminderSyncAPIClientTests: XCTestCase {
         let policy = SyncRetryPolicy(maxAttempts: 3, baseDelayNanoseconds: 10)
 
         XCTAssertTrue(ReminderSyncAPIError.serverError(statusCode: 503).isRetryable)
+        XCTAssertTrue(ReminderSyncAPIError.serverError(statusCode: 409).isRetryable)
         XCTAssertTrue(ReminderSyncAPIError.serverError(statusCode: 429).isRetryable)
         XCTAssertTrue(ReminderSyncAPIError.transport("offline").isRetryable)
         XCTAssertFalse(ReminderSyncAPIError.serverError(statusCode: 400).isRetryable)
