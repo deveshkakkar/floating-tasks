@@ -53,6 +53,15 @@ class EditTodayTests(unittest.TestCase):
         self.assertEqual(self.post(["a"], previous=["b"])["statusCode"], 409)
         self.db.put_item.assert_not_called()
 
+    def test_archiving_a_selected_task_leaves_a_fillable_slot(self):
+        self.daily["items"] = [{"slot": 1, "externalId": "a"}, {"slot": 2, "externalId": "b"}]
+        self.rows["REMINDER#a"].update(status="DELETED", source="SHARE_EXTENSION")
+        self.rows["REMINDER#d"] = {"text": "D", "status": "ACTIVE", "source": "PHOTON"}
+        result = self.post(["b", "d"], previous=["b"])
+        self.assertEqual(result["statusCode"], 200)
+        items = json.loads(result["body"])["items"]
+        self.assertEqual([(row["slot"], row["externalId"]) for row in items], [(1, "b"), (2, "d")])
+
     def test_keep_checked_slot(self):
         self.daily["items"] = [{"externalId": "c"}]
         result = self.post(["c", "b"], previous=["c"])

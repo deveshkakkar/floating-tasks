@@ -532,6 +532,39 @@ final class CloudDashboardTests: XCTestCase {
         XCTAssertTrue(vm.suggestions.isEmpty)
     }
 
+    func testCloudTaskManagementUsesOwnerAPIAndRefreshesToday() async throws {
+        let vm = model()
+        let task = SyncReminder(externalID: "cloud", text: "Old", completed: false, source: "SHARE_EXTENSION",
+                                createdAt: nil, modifiedAt: nil, dueAt: nil, priority: 0)
+        cloud.daily = { DailySelectionResponse(date: "2026-12-27", generatedAt: Date(), items: []) }
+        var requests: [(String, [String: String])] = []
+        cloud.ownerHandler = { path, body in
+            let payload = try JSONDecoder().decode([String: String].self, from: XCTUnwrap(body))
+            requests.append((path, payload))
+            return Data(#"{"ok":true}"#.utf8)
+        }
+        let edited = await vm.editCloudTask(task, text: "New")
+        XCTAssertTrue(edited)
+        await vm.archiveCloudTask(task)
+        await vm.deleteCloudTask(task)
+        XCTAssertEqual(requests.map(\.0), ["reminders/manage", "reminders/manage", "reminders/manage"])
+        XCTAssertEqual(requests.map { $0.1["action"] }, ["edit", "archive", "delete"])
+        XCTAssertEqual(requests.first?.1["text"], "New")
+        XCTAssertEqual(requests.last?.1["confirm"], "DELETE")
+        XCTAssertNil(requests.first?.1["confirm"])
+    }
+
+    func testAppleTaskCannotUseCloudManagement() async {
+        let vm = model()
+        let task = SyncReminder(externalID: "apple", text: "Local", completed: false, source: "APPLE_REMINDERS",
+                                createdAt: nil, modifiedAt: nil, dueAt: nil, priority: 0)
+        let edited = await vm.editCloudTask(task, text: "Changed")
+        XCTAssertFalse(edited)
+        await vm.archiveCloudTask(task)
+        await vm.deleteCloudTask(task)
+        XCTAssertNil(cloud.ownerHandler)
+    }
+
     func testLockedRestoreRetriesWithoutSigningOutOrClearingWidget() async {
         let data = selection()
         cloud.daily = { data }

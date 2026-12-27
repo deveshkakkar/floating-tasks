@@ -339,14 +339,71 @@ final class DashboardViewModel: ObservableObject {
     func restoreArchivedTask(_ task: ArchivedReminder) async {
         let current = session
         do {
-            try await syncService.restoreReminder(withID: task.externalID)
+            if task.source == "APPLE_REMINDERS" {
+                try await syncService.restoreReminder(withID: task.externalID)
+            } else {
+                try await manageCloudTask(task.externalID, action: "restore")
+            }
             guard current == session else { return }
             archivedTasks.removeAll { $0.id == task.id }
             await loadAllTasksPage(reset: true)
+            await refreshReminderStatus()
         } catch {
             guard current == session else { return }
             handleSessionError(error)
             archivedTasksError = error.localizedDescription
+        }
+    }
+
+    func editCloudTask(_ task: SyncReminder, text: String) async -> Bool {
+        guard task.canManage else { return false }
+        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else { return false }
+        do {
+            try await manageCloudTask(task.externalID, action: "edit", text: value)
+            await loadAllTasksPage(reset: true)
+            await refreshReminderStatus()
+            return true
+        } catch {
+            allTasksError = error.localizedDescription
+            return false
+        }
+    }
+
+    func archiveCloudTask(_ task: SyncReminder) async {
+        guard task.canManage else { return }
+        do {
+            try await manageCloudTask(task.externalID, action: "archive")
+            await loadAllTasksPage(reset: true)
+            await refreshReminderStatus()
+        } catch { allTasksError = error.localizedDescription }
+    }
+
+    func deleteCloudTask(_ task: SyncReminder) async {
+        guard task.canManage else { return }
+        do {
+            try await manageCloudTask(task.externalID, action: "delete")
+            await loadAllTasksPage(reset: true)
+            await refreshReminderStatus()
+        } catch { allTasksError = error.localizedDescription }
+    }
+
+    private func manageCloudTask(_ externalID: String, action: String, text: String? = nil) async throws {
+        var payload: [String: String] = ["externalId": externalID, "action": action]
+        clearCaptureFeedback()
+        allTasksError = nil
+        if let text { payload["text"] = text }
+        if action == "delete" { payload["confirm"] = "DELETE" }
+        let body = try JSONEncoder().encode(payload)
+        let result: TaskManagementResponse = try await ownerRequest("reminders/manage", body: body)
+        guard result.ok else { throw ReminderSyncAPIError.invalidResponse }
+        if action == "archive" || action == "delete" {
+            allTasks.removeAll { $0.id == externalID }
+            if var cached = snapshot {
+                cached.tasks.removeAll { $0.id == externalID }
+                cached.pendingCompletions?.remove(externalID)
+                publish(cached)
+            }
         }
     }
 

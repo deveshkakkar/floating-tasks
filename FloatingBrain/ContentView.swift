@@ -324,6 +324,8 @@ private struct Horizon: View {
 private struct AllTasksView: View {
     @ObservedObject var viewModel: DashboardViewModel
     @State private var isShowingAddReminder = false
+    @State private var editingTask: SyncReminder?
+    @State private var deletingTask: SyncReminder?
 
     var body: some View {
         List {
@@ -345,6 +347,17 @@ private struct AllTasksView: View {
                         .strikethrough(task.completed)
                         .foregroundStyle(task.completed ? FloatingBrainPalette.inkSecondary : FloatingBrainPalette.ink)
                         .padding(.vertical, 6)
+                    Spacer(minLength: 0)
+                    if task.canManage {
+                        Menu {
+                            Button("Edit") { editingTask = task }
+                            Button("Archive") { Task { await viewModel.archiveCloudTask(task) } }
+                            Button("Delete", role: .destructive) { deletingTask = task }
+                        } label: {
+                            Image(systemName: "ellipsis.circle").frame(width: 44, height: 44)
+                        }
+                        .accessibilityLabel("Manage \(task.text)")
+                    }
                 }
                 if let message = viewModel.completionErrors[task.id] { Text(message).foregroundStyle(FloatingBrainPalette.danger) }
             }
@@ -396,6 +409,16 @@ private struct AllTasksView: View {
             AddReminderView(viewModel: viewModel)
                 .presentationDetents([.medium])
         }
+        .sheet(item: $editingTask) { task in
+            EditCloudTaskView(task: task, viewModel: viewModel)
+        }
+        .confirmationDialog("Delete this task?", isPresented: Binding(
+            get: { deletingTask != nil }, set: { if !$0 { deletingTask = nil } }
+        ), presenting: deletingTask) { task in
+            Button("Delete permanently", role: .destructive) {
+                Task { await viewModel.deleteCloudTask(task) }
+            }
+        }
         .task {
             await viewModel.loadAllTasksPage(reset: true)
         }
@@ -417,11 +440,7 @@ private struct ArchivedTasksView: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
-                    if task.source == "APPLE_REMINDERS" {
-                        Button("Restore") {
-                            Task { await viewModel.restoreArchivedTask(task) }
-                        }
-                    }
+                    Button("Restore") { Task { await viewModel.restoreArchivedTask(task) } }
                 }
                 .padding(.vertical, 4)
             }
@@ -430,12 +449,50 @@ private struct ArchivedTasksView: View {
             }
         }
         .overlay {
-            if viewModel.archivedTasks.isEmpty && !viewModel.isLoadingArchivedTasks {
+            if viewModel.archivedTasks.isEmpty && !viewModel.isLoadingArchivedTasks && viewModel.archivedTasksError == nil {
                 ContentUnavailableView("No archived tasks", systemImage: "archivebox")
             }
         }
         .navigationTitle("Archived Tasks")
         .task { await viewModel.loadArchivedTasks() }
+    }
+}
+
+@MainActor
+private struct EditCloudTaskView: View {
+    let task: SyncReminder
+    @ObservedObject var viewModel: DashboardViewModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var text: String
+    @State private var saving = false
+
+    init(task: SyncReminder, viewModel: DashboardViewModel) {
+        self.task = task
+        self.viewModel = viewModel
+        _text = State(initialValue: task.text)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                TextField("Task", text: $text, axis: .vertical).lineLimit(3...6)
+                if let error = viewModel.allTasksError { Text(error).foregroundStyle(.red) }
+            }
+                .interactiveDismissDisabled(saving)
+                .navigationTitle("Edit Task")
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Save") {
+                            saving = true
+                            Task {
+                                if await viewModel.editCloudTask(task, text: text) { dismiss() }
+                                saving = false
+                            }
+                        }.disabled(saving || text.count > 500 || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+        }
     }
 }
 

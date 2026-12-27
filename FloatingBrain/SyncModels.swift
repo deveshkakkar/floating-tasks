@@ -11,6 +11,9 @@ struct SyncReminder: Codable, Equatable, Identifiable {
     let priority: Int
 
     var id: String { externalID }
+    var canManage: Bool {
+        !completed && ["SHARE_EXTENSION", "PHOTON", "AI"].contains(source ?? "")
+    }
 
     enum CodingKeys: String, CodingKey {
         case externalID = "externalId"
@@ -172,6 +175,10 @@ struct SuggestionList: Decodable {
 
 struct SuggestionDecision: Decodable {
     let status: String
+}
+
+struct TaskManagementResponse: Decodable {
+    let ok: Bool
 }
 
 struct TodayDraft {
