@@ -252,11 +252,27 @@ Resources:
             Method: POST
             Auth:
               Authorizer: CognitoAuthorizer
+        Notification:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FloatingBrainHttpApi
+            Path: /reminders/notification
+            Method: POST
+            Auth:
+              Authorizer: CognitoAuthorizer
         Capture:
           Type: HttpApi
           Properties:
             ApiId: !Ref FloatingBrainHttpApi
             Path: /items/capture
+            Method: POST
+            Auth:
+              Authorizer: CognitoAuthorizer
+        Manage:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FloatingBrainHttpApi
+            Path: /reminders/manage
             Method: POST
             Auth:
               Authorizer: CognitoAuthorizer

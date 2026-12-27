@@ -167,6 +167,72 @@ def deleted_reminder_items(records):
     ]
 
 
+MANAGED_CLOUD_SOURCES = {"SHARE_EXTENSION", "PHOTON", "AI"}
+
+
+def _is_managed_cloud_record(record):
+    return record.get("source") in MANAGED_CLOUD_SOURCES
+
+
+def manage_handler(event, _context):
+    """Edit, archive, restore, or explicitly delete a cloud-managed task."""
+    user_id = user_id_from_event(event)
+    if not user_id:
+        return response(401, {"error": "unauthorized"})
+    try:
+        payload = parse_json_object(event)
+        external_id = payload.get("externalId")
+        action = payload.get("action")
+        validate_identifier(external_id)
+        if action not in {"edit", "archive", "restore", "delete"}:
+            raise ValueError("invalid action")
+        if action == "delete" and payload.get("confirm") != "DELETE":
+            return response(400, {"error": "delete_confirmation_required"})
+        if action == "edit":
+            if not isinstance(payload.get("text"), str) or not payload["text"].strip():
+                raise ValueError("invalid text")
+            if len(payload["text"]) > MAX_TITLE_LENGTH:
+                raise ValueError("text too long")
+            payload["text"].encode("utf-8")
+    except (ValueError, TypeError, json.JSONDecodeError, UnicodeDecodeError):
+        return response(400, {"error": "invalid_request"})
+
+    key = {"PK": f"USER#{user_id}", "SK": f"REMINDER#{external_id}"}
+    existing = TABLE.get_item(Key=key, ConsistentRead=True).get("Item")
+    if not existing:
+        return response(404, {"error": "reminder_not_found"})
+    if not _is_managed_cloud_record(existing):
+        return response(409, {"error": "apple_reminder_requires_reminders"})
+
+    if action == "delete":
+        TABLE.delete_item(Key=key, ConditionExpression="attribute_exists(PK)")
+        return response(200, {"ok": True, "deleted": True, "externalId": external_id})
+
+    updated = dict(existing)
+    updated["modifiedAt"] = now_iso()
+    if action == "edit":
+        updated["text"] = payload["text"].strip()
+    elif action == "archive":
+        updated["status"] = "DELETED"
+        updated["archivedAt"] = updated["modifiedAt"]
+    elif action == "restore":
+        if existing.get("status") != "DELETED":
+            return response(409, {"error": "reminder_not_archived"})
+        updated["status"] = "ACTIVE"
+        updated.pop("archivedAt", None)
+    try:
+        TABLE.put_item(
+            Item=updated,
+            ConditionExpression="modifiedAt = :previous",
+            ExpressionAttributeValues={":previous": existing.get("modifiedAt")},
+        )
+    except Exception as error:
+        if _is_conditional_write_conflict(error):
+            return response(409, {"error": "reminder_changed"})
+        raise
+    return response(200, {"ok": True, "action": action, "externalId": external_id, "status": updated["status"]})
+
+
 def selection_date(now=None, time_zone=None):
     current = now or datetime.now(timezone.utc)
     zone = ZoneInfo(time_zone or os.environ.get("SELECTION_TIME_ZONE", DEFAULT_SELECTION_TIME_ZONE))
@@ -380,6 +446,12 @@ def _current_daily_items(selection, table, partition_key, *, for_agent=False):
             ConsistentRead=True,
         ).get("Item")
         if not current:
+            if item.get("source") in MANAGED_CLOUD_SOURCES:
+                result.pop()
+            continue
+        if current.get("status") == "DELETED":
+            # Archived or deleted cloud tasks must not remain in Today.
+            result.pop()
             continue
         if for_agent:
             for field in ("modifiedAt", "dueAt", "status"):
@@ -552,7 +624,6 @@ def capture_handler(event, _context):
         return response(400, {"error": "invalid_request"})
 
     partition_key = f"USER#{user_id}"
-    expires_at = int(datetime.now(timezone.utc).timestamp()) + ACTIVE_TTL_SECONDS
     captured = 0
     idempotent = 0
     for item in items:
@@ -568,7 +639,6 @@ def capture_handler(event, _context):
             "modifiedAt": item["capturedAt"],
             "dueAt": None,
             "priority": Decimal("0"),
-            "expiresAt": expires_at,
             "source": "SHARE_EXTENSION",
             "schemaVersion": 1,
         }
@@ -745,7 +815,6 @@ def photon_webhook_handler(event, _context):
 
     captured_at = message.get("timestamp") or now_iso()
     text = normalize_photon_create_text(text)
-    expires_at = int(datetime.now(timezone.utc).timestamp()) + ACTIVE_TTL_SECONDS
     TABLE.put_item(Item={
         **key,
         "entityType": "REMINDER",
@@ -755,7 +824,6 @@ def photon_webhook_handler(event, _context):
         "modifiedAt": captured_at,
         "dueAt": None,
         "priority": Decimal("0"),
-        "expiresAt": expires_at,
         "source": "PHOTON",
         "photonMessageId": message_id,
         "schemaVersion": 1,
@@ -1131,6 +1199,9 @@ def handler(event, _context):
         return photon_webhook_handler(event, _context)
     if route == "POST /reminders/daily":
         return edit_daily_handler(event, _context)
+    if route == "POST /reminders/notification":
+        from morning import notification_handler
+        return notification_handler(event, _context)
     if route in {"GET /reminders/daily", "/reminders/daily"}:
         return daily_handler(event, _context)
     if route in {"GET /reminders/active", "/reminders/active"}:
@@ -1143,6 +1214,8 @@ def handler(event, _context):
         return complete_handler(event, _context)
     if route in {"POST /items/capture", "/items/capture"}:
         return capture_handler(event, _context)
+    if route in {"POST /reminders/manage", "/reminders/manage"}:
+        return manage_handler(event, _context)
 
     try:
         user_id = user_id_from_event(event)

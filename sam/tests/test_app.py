@@ -279,6 +279,45 @@ class RequestParsingTests(unittest.TestCase):
         self.assertEqual([item["externalId"] for item in payload["items"]], ["active"])
         self.assertEqual([item["externalId"] for item in payload["completedItems"]], ["done"])
 
+
+class CloudManagementTests(unittest.TestCase):
+    def setUp(self):
+        self.original = APP.TABLE
+        self.item = {
+            "PK": "USER#u", "SK": "REMINDER#capture:one", "text": "Old",
+            "status": "ACTIVE", "source": "SHARE_EXTENSION", "modifiedAt": "old",
+        }
+
+        class Table:
+            def __init__(self, item): self.item = item; self.puts = []
+            def get_item(self, Key, ConsistentRead=False):
+                return {"Item": self.item} if Key["SK"] == self.item["SK"] else {}
+            def put_item(self, Item, **kwargs): self.puts.append((Item, kwargs)); self.item = Item
+            def delete_item(self, Key, **kwargs): self.item = None
+
+        APP.TABLE = Table(self.item)
+        self.addCleanup(lambda: setattr(APP, "TABLE", self.original))
+
+    @staticmethod
+    def event(body):
+        return {"routeKey": "POST /reminders/manage", "body": json.dumps(body),
+                "requestContext": {"authorizer": {"jwt": {"claims": {"sub": "u"}}}}}
+
+    def test_edit_archive_restore_and_confirmed_delete(self):
+        self.assertEqual(APP.handler(self.event({"externalId": "capture:one", "action": "edit", "text": "New"}), None)["statusCode"], 200)
+        self.assertEqual(APP.TABLE.item["text"], "New")
+        self.assertEqual(APP.handler(self.event({"externalId": "capture:one", "action": "archive"}), None)["statusCode"], 200)
+        self.assertEqual(APP.TABLE.item["status"], "DELETED")
+        self.assertEqual(APP.handler(self.event({"externalId": "capture:one", "action": "restore"}), None)["statusCode"], 200)
+        self.assertEqual(APP.TABLE.item["status"], "ACTIVE")
+        self.assertEqual(APP.handler(self.event({"externalId": "capture:one", "action": "delete"}), None)["statusCode"], 400)
+        self.assertEqual(APP.handler(self.event({"externalId": "capture:one", "action": "delete", "confirm": "DELETE"}), None)["statusCode"], 200)
+
+    def test_apple_tasks_cannot_be_managed(self):
+        APP.TABLE.item = {**APP.TABLE.item, "source": "APPLE_REMINDERS"}
+        result = APP.handler(self.event({"externalId": "capture:one", "action": "archive"}), None)
+        self.assertEqual(result["statusCode"], 409)
+
     def test_completed_items_are_accepted_for_history(self):
         payload = APP.parse_request({
             "body": '{"syncId":"s1","listName":"Floating Brain","items":[],'
