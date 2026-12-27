@@ -252,33 +252,54 @@ def selection_date(now=None, time_zone=None):
 
 def daily_selection_items(user_id, date_key, reminders, recent_selections=()):
     candidates = sorted(active_reminder_items(reminders), key=lambda item: item["externalId"])
-    selected_by_date = {
-        selection["selectionDate"]: {item["externalId"] for item in selection.get("items", [])}
-        for selection in recent_selections
-    }
     current_date = datetime.strptime(date_key, "%Y-%m-%d").date()
+    last_seen = {}
+    deferred = {}
+    for selection in recent_selections:
+        age = (current_date - datetime.strptime(selection["selectionDate"], "%Y-%m-%d").date()).days
+        if not 1 <= age <= 7:
+            continue
+        for slot in selection.get("items", []):
+            key = slot["externalId"]
+            last_seen[key] = min(age, last_seen.get(key, age))
+        for key in set(selection.get("deferredIds", [])):
+            deferred[key] = deferred.get(key, 0) + 1
 
-    def eligible(days):
-        cutoff = current_date - timedelta(days=days)
-        excluded = {
-            reminder_id
-            for selected_date, reminder_ids in selected_by_date.items()
-            if cutoff.isoformat() <= selected_date < date_key
-            for reminder_id in reminder_ids
-        }
-        return [item for item in candidates if item["externalId"] not in excluded]
-
-    candidates = eligible(2)
-    if len(candidates) < 3:
-        candidates = eligible(1)
-    if len(candidates) < 3:
-        candidates = active_reminder_items(reminders)
-        candidates = sorted(candidates, key=lambda item: item["externalId"])
-    randomizer = random.Random(f"{user_id}:{date_key}:daily-selection-v1")
-    randomizer.shuffle(candidates)
+    # Keep the existing two-day cooldown when possible. A deadline overrides it.
+    rng = random.Random(f"{user_id}:{date_key}:daily-selection-v2")
+    recurring = {row["SK"].removeprefix("REMINDER#") for row in reminders if row.get("recurrence")}
+    ranked = []
+    for task in candidates:
+        key = task["externalId"]
+        due = None
+        if task.get("dueAt"):
+            try:
+                due = selection_date(datetime.fromisoformat(task["dueAt"].replace("Z", "+00:00")))
+            except (ValueError, TypeError, AttributeError):
+                pass
+        if key in recurring and due and due > date_key:
+            continue
+        urgent = bool(due and due <= date_key)
+        cooldown = 0 if urgent else max(0, 3 - last_seen.get(key, 3))
+        weight = 1
+        reason = "Daily rotation"
+        if deferred.get(key):
+            weight += min(6, 2 * deferred[key])
+            reason = "Previously set aside"
+        if 1 <= task["priority"] <= 4:
+            weight += 4
+            reason = "High priority"
+        if urgent:
+            weight += 12 if due < date_key else 8
+            reason = "Overdue" if due < date_key else "Due today"
+        task["reason"] = reason
+        ranked.append((cooldown, rng.expovariate(weight), task))
+    ranked.sort(key=lambda row: row[:2])
+    candidates = [row[2] for row in ranked]
     return [
         {
             "slot": index,
+            "reason": item["reason"],
             "externalId": item["externalId"],
             "text": item["text"],
             "priority": item["priority"],
@@ -413,7 +434,8 @@ def edit_daily_handler(event, _context):
         if task.get("source"):
             slot["source"] = task["source"]
         slots.append(slot)
-    updated = dict(current, items=slots, generatedAt=now_iso())
+    deferred = (set(current.get("deferredIds", [])) | set(previous)) - set(ids)
+    updated = dict(current, items=slots, generatedAt=now_iso(), deferredIds=sorted(deferred))
     try:
         TABLE.put_item(Item=updated, ConditionExpression="generatedAt = :previous",
                        ExpressionAttributeValues={":previous": current["generatedAt"]})
