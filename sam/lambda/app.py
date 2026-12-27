@@ -174,6 +174,19 @@ def _is_managed_cloud_record(record):
     return record.get("source") in MANAGED_CLOUD_SOURCES
 
 
+def _save_cloud_change(existing, updated):
+    values = {":state": existing["status"], ":source": existing["source"]}
+    guard = "attribute_not_exists(modifiedAt)"
+    if "modifiedAt" in existing:
+        guard = "modifiedAt = :previous"
+        values[":previous"] = existing["modifiedAt"]
+    TABLE.put_item(
+        Item=updated, ConditionExpression="#status = :state AND #source = :source AND " + guard,
+        ExpressionAttributeNames={"#status": "status", "#source": "source"},
+        ExpressionAttributeValues=values,
+    )
+
+
 def manage_handler(event, _context):
     """Edit, archive, restore, or explicitly delete a cloud-managed task."""
     user_id = user_id_from_event(event)
@@ -204,28 +217,26 @@ def manage_handler(event, _context):
     if not _is_managed_cloud_record(existing):
         return response(409, {"error": "apple_reminder_requires_reminders"})
 
-    if action == "delete":
-        TABLE.delete_item(Key=key, ConditionExpression="attribute_exists(PK)")
-        return response(200, {"ok": True, "deleted": True, "externalId": external_id})
+    if existing.get("status") not in {"ACTIVE", "DELETED"}:
+        return response(409, {"error": "task_unavailable"})
+    if action != "delete" and (action == "restore") != (existing["status"] == "DELETED"):
+        return response(409, {"error": "reminder_changed"})
 
-    updated = dict(existing)
-    updated["modifiedAt"] = now_iso()
-    if action == "edit":
+    updated = dict(existing, modifiedAt=now_iso())
+    updated.pop("expiresAt", None)
+    if action == "delete":
+        # Keep only the key and deletion marker so replaying a capture cannot bring it back.
+        updated = dict(key, status="REMOVED", modifiedAt=updated["modifiedAt"])
+    elif action == "edit":
         updated["text"] = payload["text"].strip()
     elif action == "archive":
         updated["status"] = "DELETED"
         updated["archivedAt"] = updated["modifiedAt"]
-    elif action == "restore":
-        if existing.get("status") != "DELETED":
-            return response(409, {"error": "reminder_not_archived"})
+    else:
         updated["status"] = "ACTIVE"
         updated.pop("archivedAt", None)
     try:
-        TABLE.put_item(
-            Item=updated,
-            ConditionExpression="modifiedAt = :previous",
-            ExpressionAttributeValues={":previous": existing.get("modifiedAt")},
-        )
+        _save_cloud_change(existing, updated)
     except Exception as error:
         if _is_conditional_write_conflict(error):
             return response(409, {"error": "reminder_changed"})
@@ -381,7 +392,7 @@ def edit_daily_handler(event, _context):
     current = TABLE.get_item(Key=key, ConsistentRead=True).get("Item")
     if not current:
         return response(409, {"error": "selection_missing"})
-    previous = [slot["externalId"] for slot in current["items"]]
+    previous = [slot["externalId"] for slot in _current_daily_items(current, TABLE, pk)]
     if previous != body["previousIds"]:
         if previous == ids:
             return _daily_response(current, pk)
@@ -449,7 +460,8 @@ def _current_daily_items(selection, table, partition_key, *, for_agent=False):
             if item.get("source") in MANAGED_CLOUD_SOURCES:
                 result.pop()
             continue
-        if current.get("status") == "DELETED":
+        if current.get("status") == "REMOVED" or (
+                current.get("status") == "DELETED" and _is_managed_cloud_record(current)):
             # Archived or deleted cloud tasks must not remain in Today.
             result.pop()
             continue
@@ -461,6 +473,8 @@ def _current_daily_items(selection, table, partition_key, *, for_agent=False):
         merged["completed"] = current.get("status") == "COMPLETED"
         if current.get("source") is not None:
             merged["source"] = current["source"]
+    for slot, task in enumerate(result, 1):
+        task["slot"] = slot
     return result
 
 
@@ -736,7 +750,12 @@ def complete_handler(event, _context):
     completed_at = now_iso()
     completed["status"] = "COMPLETED"
     completed["modifiedAt"] = completed_at
-    TABLE.put_item(Item=completed)
+    try:
+        _save_cloud_change(existing, completed)
+    except Exception as error:
+        if _is_conditional_write_conflict(error):
+            return response(409, {"error": "reminder_changed"})
+        raise
     archive_history_event(
         user_id,
         "REMINDER_COMPLETED",

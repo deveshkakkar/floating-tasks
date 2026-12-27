@@ -151,6 +151,7 @@ class PhotonWebhookTests(unittest.TestCase):
         self.assertEqual(result["body"], '{"captured": 1}')
         item = next(iter(table.items.values()))
         self.assertEqual(item["source"], "PHOTON")
+        self.assertNotIn("expiresAt", item)
         self.assertEqual(item["text"], "Remember this")
 
     def test_create_command_stores_only_task_text(self):
@@ -293,7 +294,6 @@ class CloudManagementTests(unittest.TestCase):
             def get_item(self, Key, ConsistentRead=False):
                 return {"Item": self.item} if Key["SK"] == self.item["SK"] else {}
             def put_item(self, Item, **kwargs): self.puts.append((Item, kwargs)); self.item = Item
-            def delete_item(self, Key, **kwargs): self.item = None
 
         APP.TABLE = Table(self.item)
         self.addCleanup(lambda: setattr(APP, "TABLE", self.original))
@@ -312,6 +312,17 @@ class CloudManagementTests(unittest.TestCase):
         self.assertEqual(APP.TABLE.item["status"], "ACTIVE")
         self.assertEqual(APP.handler(self.event({"externalId": "capture:one", "action": "delete"}), None)["statusCode"], 400)
         self.assertEqual(APP.handler(self.event({"externalId": "capture:one", "action": "delete", "confirm": "DELETE"}), None)["statusCode"], 200)
+
+        self.assertEqual(APP.TABLE.item["status"], "REMOVED")
+        self.assertNotIn("text", APP.TABLE.item)
+        self.assertEqual(APP._current_daily_items({"items": [{"externalId": "capture:one"}]}, APP.TABLE, "USER#u"), [])
+
+    def test_archive_and_restore_drop_legacy_expiry(self):
+        APP.TABLE.item["expiresAt"] = 42
+        for action in ["archive", "restore"]:
+            result = APP.manage_handler(self.event({"externalId": "capture:one", "action": action}), None)
+            self.assertEqual(result["statusCode"], 200)
+            self.assertNotIn("expiresAt", APP.TABLE.item)
 
     def test_apple_tasks_cannot_be_managed(self):
         APP.TABLE.item = {**APP.TABLE.item, "source": "APPLE_REMINDERS"}
@@ -417,6 +428,7 @@ class RequestValidationTests(unittest.TestCase):
             result = APP.handler(self.event(self.routes[3], encoded, encoded=True), None)
         self.assertEqual(result["statusCode"], 200)
         self.assertEqual(table.item["SK"], "REMINDER#capture:ab")
+        self.assertNotIn("expiresAt", table.item)
 
     def test_capture_retry_keeps_completed_record_and_reports_idempotence(self):
         class Table:
@@ -576,7 +588,7 @@ class ActiveReminderTests(unittest.TestCase):
                 self.item = {"PK": "USER#u", "SK": "REMINDER#capture", "status": "ACTIVE", "source": "PHOTON"}
             def get_item(self, **kwargs):
                 return {"Item": self.item}
-            def put_item(self, Item):
+            def put_item(self, Item, **kwargs):
                 self.item = Item
 
         original = APP.TABLE

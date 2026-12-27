@@ -8,7 +8,7 @@ import argparse
 import boto3
 from boto3.dynamodb.conditions import Attr
 
-MANAGED_SOURCES = {"SHARE_EXTENSION", "PHOTON", "AI"}
+MANAGED_SOURCES = ["SHARE_EXTENSION", "PHOTON", "AI"]
 
 
 def scan(table):
@@ -43,7 +43,8 @@ def main():
         table.update_item(
             Key={"PK": row["PK"], "SK": row["SK"]},
             UpdateExpression="REMOVE expiresAt",
-            ConditionExpression=Attr("status").eq("ACTIVE") & Attr("source").is_in(MANAGED_SOURCES),
+            ConditionExpression=Attr("status").eq("ACTIVE") & Attr("source").eq(row["source"])
+            & Attr("expiresAt").eq(row["expiresAt"]),
         )
     print(f"updated: {len(candidates)}")
     return 0

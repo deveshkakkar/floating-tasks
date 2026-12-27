@@ -21,7 +21,7 @@ The Pi adapter accesses DynamoDB directly, so its runtime needs temporary AWS cr
 | Location | Data and current behavior |
 | --- | --- |
 | Apple Reminders | Original reminders remain under the user's control. Cloud expiration is separate from deletion in Reminders. |
-| DynamoDB tasks | Apple tasks and direct captures use a 30-day TTL. A direct capture can expire even if unfinished. Replaying the same capture does not extend its lifetime. Accepted suggestions have no TTL. Missing Apple reminders are reconciled across syncs, archived, and marked for later expiry. TTL deletion is asynchronous and is not a deletion deadline. |
+| DynamoDB tasks | Apple tasks use a 30-day TTL. New direct captures, messaging tasks and accepted suggestions have no automatic expiry. Legacy captures can still expire until migrated. Deleting a cloud task replaces its current record with a content-free marker to prevent replay. Historical copies in selections, suggestion records and archives are separate. Missing Apple reminders are reconciled across syncs, archived, and marked for later expiry. TTL deletion is asynchronous and is not a deletion deadline. |
 | Suggestion records | Pending and resolved proposals include agent identity, title, rationale and any decision. No automatic expiry is configured. Dismissal records the decision and keeps the proposal for retry handling. |
 | Agent access | Integration credentials are shown once. DynamoDB stores a digest, owner lookup, scopes, timestamps and revocation state. Revocation blocks new requests independently of TTL cleanup. Signing out of the phone does not disconnect agents. |
 | DynamoDB daily selections | Daily selection records have a short TTL, currently two days. The same asynchronous deletion limitation applies. |
