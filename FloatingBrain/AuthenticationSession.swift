@@ -44,7 +44,11 @@ final class KeychainAuthenticationSession: AuthenticationSession {
 
     @discardableResult
     func restore() throws -> AuthenticationState {
-        sessionID = try tokenStore.load()?.sessionID
+        let tokens = try tokenStore.load()
+        sessionID = tokens?.sessionID
+        if tokenStore is KeychainTokenStore, let tokens {
+            WidgetAccess(sessionID: tokens.sessionID, token: tokens.accessToken).save()
+        }
         state = sessionID == nil ? .signedOut : .signedIn
         return state
     }

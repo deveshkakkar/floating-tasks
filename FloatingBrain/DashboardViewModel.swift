@@ -289,6 +289,22 @@ final class DashboardViewModel: ObservableObject {
         }
     }
 
+    func processWidgetCompletions() async {
+        guard state.authentication == .signedIn else { return }
+        let activeSession = sessionID
+        let events = widgetStore.pendingCompletions.filter { $0.sessionID == activeSession }
+        for event in events {
+            guard sessionID == activeSession, state.authentication == .signedIn else { return }
+            if dailyTasks.first(where: { $0.id == event.taskID })?.completed != true {
+                await complete(id: event.taskID, source: event.source)
+            }
+            if completionErrors[event.taskID] == nil {
+                widgetStore.removeCompletions(ids: [event.id])
+            }
+        }
+        if !events.isEmpty { WidgetCenter.shared.reloadAllTimelines() }
+    }
+
     func refreshBackendDiagnostics() async {
         guard !isCheckingBackend else { return }
         isCheckingBackend = true
@@ -603,6 +619,7 @@ final class DashboardViewModel: ObservableObject {
     }
 
     private func clearAccountData() {
+        widgetStore.pendingCompletions = []
         publish(nil)
         suggestionRevision += 1
         suggestions = []

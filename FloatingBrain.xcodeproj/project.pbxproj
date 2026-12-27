@@ -47,6 +47,7 @@
 		E10000000000000000000007 /* FloatingBrainCapture.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = E10000000000000000000005 /* FloatingBrainCapture.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		W10000000000000000000001 /* SharedWidgetData.swift in Sources */ = {isa = PBXBuildFile; fileRef = W10000000000000000000011 /* SharedWidgetData.swift */; };
 		W10000000000000000000002 /* FloatingBrainWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = W10000000000000000000012 /* FloatingBrainWidget.swift */; };
+		W10000000000000000000003 /* CompleteWidgetTaskIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = W10000000000000000000016 /* CompleteWidgetTaskIntent.swift */; };
 		W10000000000000000000004 /* FloatingBrainWidget.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = W10000000000000000000013 /* FloatingBrainWidget.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
@@ -135,6 +136,7 @@
 		E10000000000000000000005 /* FloatingBrainCapture.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = FloatingBrainCapture.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		W10000000000000000000011 /* SharedWidgetData.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedWidgetData.swift; sourceTree = "<group>"; };
 		W10000000000000000000012 /* FloatingBrainWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FloatingBrainWidget.swift; sourceTree = "<group>"; };
+		W10000000000000000000016 /* CompleteWidgetTaskIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompleteWidgetTaskIntent.swift; sourceTree = "<group>"; };
 		W10000000000000000000013 /* FloatingBrainWidget.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = FloatingBrainWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		W10000000000000000000014 /* FloatingBrainWidget.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = FloatingBrainWidget.entitlements; sourceTree = "<group>"; };
 		W10000000000000000000015 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
@@ -185,7 +187,6 @@
 				A10000000000000000000044 /* Frameworks */,
 				A10000000000000000000045 /* Supporting Files */,
 				A10000000000000000000027 /* Info.plist */,
-				AB0000000000000000000000 /* PrivacyInfo.xcprivacy */,
 				A10000000000000000000046 /* Info.plist */,
 			);
 			sourceTree = "<group>";
@@ -215,6 +216,7 @@
 				D10000000000000000000004 /* SharedCapture.swift */,
 				D10000000000000000000005 /* FloatingBrain.entitlements */,
 				W10000000000000000000011 /* SharedWidgetData.swift */,
+				AB0000000000000000000000 /* PrivacyInfo.xcprivacy */,
 			);
 			path = FloatingBrain;
 			sourceTree = "<group>";
@@ -270,6 +272,7 @@
 			isa = PBXGroup;
 			children = (
 				W10000000000000000000012 /* FloatingBrainWidget.swift */,
+				W10000000000000000000016 /* CompleteWidgetTaskIntent.swift */,
 				W10000000000000000000014 /* FloatingBrainWidget.entitlements */,
 				W10000000000000000000015 /* Info.plist */,
 				AB0000000000000000000001 /* PrivacyInfo.xcprivacy */,
@@ -483,6 +486,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				W10000000000000000000002 /* FloatingBrainWidget.swift in Sources */,
+				W10000000000000000000003 /* CompleteWidgetTaskIntent.swift in Sources */,
 				W10000000000000000000001 /* SharedWidgetData.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

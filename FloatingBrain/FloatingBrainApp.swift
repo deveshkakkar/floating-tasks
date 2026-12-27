@@ -59,6 +59,7 @@ struct FloatingBrainApp: App {
         .backgroundTask(.appRefresh(BackgroundSyncScheduler.identifier)) {
             BackgroundSyncScheduler.logRunStarted()
             await viewModel.refreshReminderStatus()
+            await viewModel.processWidgetCompletions()
             if await viewModel.state.canSync { await viewModel.syncNow() }
             BackgroundSyncScheduler.logRunFinished()
             BackgroundSyncScheduler.schedule()
@@ -66,7 +67,10 @@ struct FloatingBrainApp: App {
         .onChange(of: scenePhase, initial: true) { _, phase in
             viewModel.setForegroundActive(phase == .active)
             if phase == .active {
-                Task { await viewModel.refreshReminderStatus() }
+                Task {
+                    await viewModel.refreshReminderStatus()
+                    await viewModel.processWidgetCompletions()
+                }
             }
             if phase == .background {
                 BackgroundSyncScheduler.schedule()

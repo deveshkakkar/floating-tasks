@@ -1,4 +1,5 @@
 import Foundation
+import Security
 import SwiftUI
 import UIKit
 
@@ -85,9 +86,25 @@ struct DailySnapshot: Codable {
     var pendingCompletions: Set<String>? = nil
 }
 
+struct WidgetCompletionEvent: Codable, Equatable, Identifiable {
+    let id: UUID
+    let sessionID: UUID
+    let taskID: String
+    let source: String?
+    let createdAt: Date
+    init(id: UUID = UUID(), sessionID: UUID, taskID: String, source: String?, createdAt: Date = Date()) {
+        self.id = id
+        self.sessionID = sessionID
+        self.taskID = taskID
+        self.source = source
+        self.createdAt = createdAt
+    }
+}
+
 final class WidgetTaskStore {
     static let appGroup = "group.com.floatingbrain.app"
     private static let key = "widget-tasks"
+    private static let completionKey = "widget-completion-events"
 
     private let defaults: UserDefaults
 
@@ -107,5 +124,63 @@ final class WidgetTaskStore {
                 defaults.removeObject(forKey: Self.key)
             }
         }
+    }
+
+    var pendingCompletions: [WidgetCompletionEvent] {
+        get {
+            guard let data = defaults.data(forKey: Self.completionKey) else { return [] }
+            return (try? JSONDecoder().decode([WidgetCompletionEvent].self, from: data)) ?? []
+        }
+        set {
+            guard let data = try? JSONEncoder().encode(newValue) else { return }
+            defaults.set(data, forKey: Self.completionKey)
+        }
+    }
+
+    func enqueueCompletion(_ event: WidgetCompletionEvent) {
+        var events = pendingCompletions
+        guard !events.contains(where: { $0.sessionID == event.sessionID && $0.taskID == event.taskID }) else { return }
+        events.append(event)
+        pendingCompletions = events
+    }
+
+    func removeCompletions(ids: Set<UUID>) {
+        pendingCompletions = pendingCompletions.filter { !ids.contains($0.id) }
+    }
+}
+
+// Keep only the short-lived session credential in shared Keychain. Refresh stays in the app.
+struct WidgetAccess: Codable {
+    let sessionID: UUID
+    let token: String
+
+    private static var query: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: "com.floatingbrain.widget.access",
+         kSecAttrAccount as String: "current",
+         kSecAttrAccessGroup as String: WidgetTaskStore.appGroup]
+    }
+
+    static func clear() {
+        SecItemDelete(query as CFDictionary)
+    }
+
+    func save() {
+        guard let data = try? JSONEncoder().encode(self) else { return }
+        let values: [String: Any] = [kSecValueData as String: data,
+                                     kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly]
+        if SecItemUpdate(Self.query as CFDictionary, values as CFDictionary) == errSecItemNotFound {
+            SecItemAdd(Self.query.merging(values) { _, new in new } as CFDictionary, nil)
+        }
+    }
+
+    static func token(for sessionID: UUID) -> String? {
+        var request = query
+        request[kSecReturnData as String] = true
+        var value: CFTypeRef?
+        guard SecItemCopyMatching(request as CFDictionary, &value) == errSecSuccess,
+              let data = value as? Data, let access = try? JSONDecoder().decode(Self.self, from: data),
+              access.sessionID == sessionID else { return nil }
+        return access.token
     }
 }

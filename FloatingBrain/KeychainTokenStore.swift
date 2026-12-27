@@ -50,6 +50,7 @@ final class KeychainTokenStore: TokenStore {
         } else if updateStatus != errSecSuccess {
             throw KeychainTokenStoreError.unexpectedStatus(updateStatus)
         }
+        WidgetAccess(sessionID: tokens.sessionID, token: tokens.accessToken).save()
     }
 
     func load() throws -> AuthTokens? {
@@ -74,6 +75,7 @@ final class KeychainTokenStore: TokenStore {
     }
 
     func clear() throws {
+        WidgetAccess.clear()
         let status = SecItemDelete(baseQuery() as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw KeychainTokenStoreError.unexpectedStatus(status)

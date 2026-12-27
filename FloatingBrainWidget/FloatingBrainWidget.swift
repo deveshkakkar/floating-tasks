@@ -5,6 +5,8 @@ struct FloatingBrainWidgetEntry: TimelineEntry {
     let date: Date
     let tasks: [WidgetTask]
     var updatedAt: Date?
+    var sessionID: UUID?
+    var pending: Set<String> = []
 }
 
 struct FloatingBrainWidgetProvider: TimelineProvider {
@@ -20,8 +22,10 @@ struct FloatingBrainWidgetProvider: TimelineProvider {
     }
 
     private func currentEntry() -> FloatingBrainWidgetEntry {
-        let snapshot = WidgetTaskStore().snapshot
-        return FloatingBrainWidgetEntry(date: Date(), tasks: snapshot?.tasks ?? [], updatedAt: snapshot?.updatedAt)
+        let store = WidgetTaskStore()
+        let snapshot = store.snapshot
+        let pending = store.pendingCompletions.filter { $0.sessionID == snapshot?.sessionID }
+        return FloatingBrainWidgetEntry(date: Date(), tasks: snapshot?.tasks ?? [], updatedAt: snapshot?.updatedAt, sessionID: snapshot?.sessionID, pending: Set(pending.map(\.taskID)))
     }
 
     func getSnapshot(in context: Context, completion: @escaping (FloatingBrainWidgetEntry) -> Void) {
@@ -57,14 +61,18 @@ struct FloatingBrainWidgetView: View {
                     .foregroundStyle(FloatingBrainPalette.inkSecondary)
             } else {
                 ForEach(entry.tasks) { task in
-                    HStack(alignment: .top, spacing: 7) {
-                        Image(systemName: task.completed ? "checkmark.circle.fill" : "circle")
-                            .foregroundStyle(task.completed ? FloatingBrainPalette.success : FloatingBrainPalette.taskAccent)
-                        Text(task.text)
-                            .font(.caption)
-                            .lineLimit(2)
-                            .strikethrough(task.completed)
+                    let queued = entry.pending.contains(task.id)
+                    Button(intent: CompleteWidgetTaskIntent(taskID: task.id, sessionID: entry.sessionID ?? UUID(), source: task.source)) {
+                        HStack(alignment: .top, spacing: 7) {
+                            Image(systemName: task.completed ? "checkmark.circle.fill" : queued ? "clock" : "circle")
+                                .foregroundStyle(task.completed ? FloatingBrainPalette.success : FloatingBrainPalette.taskAccent)
+                            Text(task.text).font(.caption).lineLimit(2).strikethrough(task.completed)
+                            Spacer(minLength: 0)
+                        }
                     }
+                    .buttonStyle(.plain)
+                    .disabled(task.completed || entry.sessionID == nil)
+                    .accessibilityLabel(task.completed ? "Completed \(task.text)" : queued ? "Retry \(task.text)" : "Complete \(task.text)")
                 }
             }
         }

@@ -143,4 +143,17 @@ extension SyncModelsTests {
         XCTAssertFalse(fallback.content.body.contains("First"))
         XCTAssertEqual(fallback.identifier, request.identifier)
     }
+
+    func testWidgetCompletionQueueIsBoundToTheAccountSession() {
+        let suiteName = "FloatingBrainWidgetCompletionTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let store = WidgetTaskStore(defaults: defaults)
+        let session = UUID()
+        store.enqueueCompletion(WidgetCompletionEvent(sessionID: session, taskID: "task-1", source: "PHOTON"))
+        store.enqueueCompletion(WidgetCompletionEvent(sessionID: session, taskID: "task-1", source: "PHOTON"))
+        store.enqueueCompletion(WidgetCompletionEvent(sessionID: UUID(), taskID: "task-1", source: "PHOTON"))
+        XCTAssertEqual(store.pendingCompletions.count, 2)
+        XCTAssertEqual(store.pendingCompletions.first?.sessionID, session)
+    }
 }
