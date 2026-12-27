@@ -487,17 +487,31 @@ private struct EditCloudTaskView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var text: String
     @State private var saving = false
+    @State private var priority: Int
+    @State private var hasDeadline: Bool
+    @State private var deadline: Date
 
     init(task: SyncReminder, viewModel: DashboardViewModel) {
         self.task = task
         self.viewModel = viewModel
         _text = State(initialValue: task.text)
+        _priority = State(initialValue: task.priority)
+        _hasDeadline = State(initialValue: task.dueAt != nil)
+        _deadline = State(initialValue: task.dueAt ?? Date())
     }
 
     var body: some View {
         NavigationStack {
             Form {
                 TextField("Task", text: $text, axis: .vertical).lineLimit(3...6)
+                Picker("Priority", selection: $priority) {
+                    Text("None").tag(0)
+                    Text("Low").tag(9)
+                    Text("Medium").tag(5)
+                    Text("High").tag(1)
+                }
+                Toggle("Set a due date", isOn: $hasDeadline)
+                if hasDeadline { DatePicker("Due", selection: $deadline) }
                 if let error = viewModel.allTasksError { Text(error).foregroundStyle(.red) }
             }
                 .interactiveDismissDisabled(saving)
@@ -508,7 +522,7 @@ private struct EditCloudTaskView: View {
                         Button("Save") {
                             saving = true
                             Task {
-                                if await viewModel.editCloudTask(task, text: text) { dismiss() }
+                                if await viewModel.editCloudTask(task, text: text, priority: priority, dueAt: hasDeadline ? deadline : nil) { dismiss() }
                                 saving = false
                             }
                         }.disabled(saving || text.count > 500 || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)

@@ -619,20 +619,22 @@ final class CloudDashboardTests: XCTestCase {
         let task = SyncReminder(externalID: "cloud", text: "Old", completed: false, source: "SHARE_EXTENSION",
                                 createdAt: nil, modifiedAt: nil, dueAt: nil, priority: 0)
         cloud.daily = { DailySelectionResponse(date: "2026-12-27", generatedAt: Date(), items: []) }
-        var requests: [(String, [String: String])] = []
+        var requests: [(String, [String: Any])] = []
         cloud.ownerHandler = { path, body in
-            let payload = try JSONDecoder().decode([String: String].self, from: XCTUnwrap(body))
+            let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(body)) as? [String: Any])
             requests.append((path, payload))
             return Data(#"{"ok":true}"#.utf8)
         }
-        let edited = await vm.editCloudTask(task, text: "New")
+        let edited = await vm.editCloudTask(task, text: "New", priority: 1, dueAt: nil)
         XCTAssertTrue(edited)
         await vm.archiveCloudTask(task)
         await vm.deleteCloudTask(task)
         XCTAssertEqual(requests.map(\.0), ["reminders/manage", "reminders/manage", "reminders/manage"])
-        XCTAssertEqual(requests.map { $0.1["action"] }, ["edit", "archive", "delete"])
-        XCTAssertEqual(requests.first?.1["text"], "New")
-        XCTAssertEqual(requests.last?.1["confirm"], "DELETE")
+        XCTAssertEqual(requests.map { $0.1["action"] as? String }, ["edit", "archive", "delete"])
+        XCTAssertEqual(requests.first?.1["text"] as? String, "New")
+        XCTAssertEqual(requests.first?.1["priority"] as? Int, 1)
+        XCTAssertTrue(requests.first?.1["dueAt"] is NSNull)
+        XCTAssertEqual(requests.last?.1["confirm"] as? String, "DELETE")
         XCTAssertNil(requests.first?.1["confirm"])
     }
 
@@ -640,7 +642,7 @@ final class CloudDashboardTests: XCTestCase {
         let vm = model()
         let task = SyncReminder(externalID: "apple", text: "Local", completed: false, source: "APPLE_REMINDERS",
                                 createdAt: nil, modifiedAt: nil, dueAt: nil, priority: 0)
-        let edited = await vm.editCloudTask(task, text: "Changed")
+        let edited = await vm.editCloudTask(task, text: "Changed", priority: 0, dueAt: nil)
         XCTAssertFalse(edited)
         await vm.archiveCloudTask(task)
         await vm.deleteCloudTask(task)

@@ -45,11 +45,19 @@ Open **Settings → Enable 8 AM reminder** to allow notifications independently 
 
 The phone schedules one dated alert with the selected titles and six more mornings of generic reminders. Opening the app or a successful background refresh renews the schedule. If the next selection is unavailable, the notification invites you to open Today. Changes made elsewhere after the last refresh cannot update an offline phone.
 
+### Daily rotation and repeating tasks
+
+Choose **All tasks → … → Edit** to set a deadline and priority for a cloud task. Automatic selections favor overdue, due-today, high-priority and recently deferred tasks. A deferral means removing a task in Edit Today. The picker counts it once per available selection day and normally avoids repeating the last two days. Deadlines can override that cooldown. Manual selections stay in place.
+
+Use **Repeat…** for daily, weekly or custom day/week intervals. Completing an occurrence leaves it checked and creates the next one with a different ID. The server uses its configured selection timezone and skips missed intervals. Choose **Never** on the new occurrence to stop repeating.
+
+Tap a widget row to complete a cloud task. A clock means the update is pending. Tap again to retry or open the app to sync. Apple reminders require the app to process the action.
+
 ### Dashboard and agent access
 
 Open **Settings → Integrations** to create a named, expiring connection. Choose **Read tasks** for a dashboard or **Submit suggestions** for an agent. Save the token when it appears. You can revoke an individual connection without signing out. The [API guide](sam/README.md#connect-a-dashboard) covers the server-side setup.
 
-When suggestions are waiting, select **Review suggestions** below the daily list. Edit and accept a title to add it to All Tasks, or dismiss it. The app does not send task data to an AI provider on its own. Only connect services you trust.
+When suggestions are waiting, select **Review suggestions** below the daily list. Edit and accept a title to add it to All Tasks, or dismiss it. A connection with both permissions can also propose an ordered set of three existing tasks with reasons. Only approving that proposal replaces Today. The app does not send task data to an AI provider on its own. Only connect services you trust.
 
 The native OAuth callback is `floatingbrain://oauth/callback`. Build settings are embedded in the app; they must never contain passwords, client secrets, or access tokens. Background refresh is scheduled by iOS and is not a guaranteed delivery mechanism.
 
@@ -90,3 +98,5 @@ Development guidance is in [CONTRIBUTING.md](CONTRIBUTING.md).
 ## License
 
 Floating Brain is licensed under the [MIT License](LICENSE). Third-party material retains its own licenses and notices, as described in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+For release preparation, see the [TestFlight pilot and device checklist](docs/testflight.md).

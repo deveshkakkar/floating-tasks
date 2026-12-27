@@ -237,6 +237,9 @@ def manage_handler(event, _context):
             if recurrence is None and payload.get("stop") is not True:
                 raise ValueError("recurrence or stop required")
         if action == "edit":
+            validate_timestamp(payload.get("dueAt"))
+            if "priority" in payload and (type(payload["priority"]) is not int or not 0 <= payload["priority"] <= 9):
+                raise ValueError("invalid priority")
             if not isinstance(payload.get("text"), str) or not payload["text"].strip():
                 raise ValueError("invalid text")
             if len(payload["text"]) > MAX_TITLE_LENGTH:
@@ -262,7 +265,6 @@ def manage_handler(event, _context):
     if action == "recurrence":
         if payload.get("stop") is True:
             updated.pop("recurrence", None)
-            updated.pop("dueAt", None)
         else:
             updated["recurrence"] = recurrence
             updated["dueAt"] = existing.get("dueAt") or updated["modifiedAt"]
@@ -271,6 +273,9 @@ def manage_handler(event, _context):
         updated = dict(key, status="REMOVED", modifiedAt=updated["modifiedAt"])
     elif action == "edit":
         updated["text"] = payload["text"].strip()
+        for field in ("dueAt", "priority"):
+            if field in payload:
+                updated[field] = payload[field]
     elif action == "archive":
         updated["status"] = "DELETED"
         updated["archivedAt"] = updated["modifiedAt"]

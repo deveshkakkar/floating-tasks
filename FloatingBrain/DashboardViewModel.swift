@@ -371,12 +371,12 @@ final class DashboardViewModel: ObservableObject {
         }
     }
 
-    func editCloudTask(_ task: SyncReminder, text: String) async -> Bool {
+    func editCloudTask(_ task: SyncReminder, text: String, priority: Int, dueAt: Date?) async -> Bool {
         guard task.canManage else { return false }
         let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty else { return false }
         do {
-            try await manageCloudTask(task.externalID, action: "edit", text: value)
+            try await manageCloudTask(task.externalID, action: "edit", text: value, priority: priority, dueAt: dueAt)
             await loadAllTasksPage(reset: true)
             await refreshReminderStatus()
             return true
@@ -404,13 +404,17 @@ final class DashboardViewModel: ObservableObject {
         } catch { allTasksError = error.localizedDescription }
     }
 
-    private func manageCloudTask(_ externalID: String, action: String, text: String? = nil) async throws {
-        var payload: [String: String] = ["externalId": externalID, "action": action]
+    private func manageCloudTask(_ externalID: String, action: String, text: String? = nil, priority: Int? = nil, dueAt: Date? = nil) async throws {
+        var payload: [String: Any] = ["externalId": externalID, "action": action]
         clearCaptureFeedback()
         allTasksError = nil
-        if let text { payload["text"] = text }
+        if let text {
+            payload["text"] = text
+            payload["priority"] = priority
+            payload["dueAt"] = dueAt.map { $0.ISO8601Format() as Any } ?? NSNull()
+        }
         if action == "delete" { payload["confirm"] = "DELETE" }
-        let body = try JSONEncoder().encode(payload)
+        let body = try JSONSerialization.data(withJSONObject: payload)
         let result: TaskManagementResponse = try await ownerRequest("reminders/manage", body: body)
         guard result.ok else { throw ReminderSyncAPIError.invalidResponse }
         if action == "archive" || action == "delete" {

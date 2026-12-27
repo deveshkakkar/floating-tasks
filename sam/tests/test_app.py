@@ -324,6 +324,17 @@ class CloudManagementTests(unittest.TestCase):
             self.assertEqual(result["statusCode"], 200)
             self.assertNotIn("expiresAt", APP.TABLE.item)
 
+    def test_cloud_priority_and_deadline_can_be_set_and_cleared(self):
+        edit = {"externalId": "capture:one", "action": "edit", "text": "Test", "priority": 1,
+                "dueAt": "2026-12-30T12:00:00Z"}
+        self.assertEqual(APP.manage_handler(self.event(edit), None)["statusCode"], 200)
+        self.assertEqual(APP.TABLE.item["dueAt"], edit["dueAt"])
+        self.assertEqual(APP.TABLE.item["priority"], 1)
+        for invalid in ({"priority": True}, {"priority": 10}, {"dueAt": "invalid"}):
+            self.assertEqual(APP.manage_handler(self.event({**edit, **invalid}), None)["statusCode"], 400)
+        self.assertEqual(APP.manage_handler(self.event(dict(edit, dueAt=None, priority=0)), None)["statusCode"], 200)
+        self.assertIsNone(APP.TABLE.item["dueAt"])
+
     def test_apple_tasks_cannot_be_managed(self):
         APP.TABLE.item = {**APP.TABLE.item, "source": "APPLE_REMINDERS"}
         result = APP.handler(self.event({"externalId": "capture:one", "action": "archive"}), None)
