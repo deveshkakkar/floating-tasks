@@ -1,12 +1,6 @@
 {
   "images" : [
     {
-      "filename" : "AppIcon-20.png",
-      "idiom" : "iphone",
-      "scale" : "1x",
-      "size" : "20x20"
-    },
-    {
       "filename" : "AppIcon-20@2x.png",
       "idiom" : "iphone",
       "scale" : "2x",
@@ -37,12 +31,6 @@
       "size" : "29x29"
     },
     {
-      "filename" : "AppIcon-40.png",
-      "idiom" : "iphone",
-      "scale" : "1x",
-      "size" : "40x40"
-    },
-    {
       "filename" : "AppIcon-40@2x.png",
       "idiom" : "iphone",
       "scale" : "2x",
@@ -53,12 +41,6 @@
       "idiom" : "iphone",
       "scale" : "3x",
       "size" : "40x40"
-    },
-    {
-      "filename" : "AppIcon-60.png",
-      "idiom" : "iphone",
-      "scale" : "1x",
-      "size" : "60x60"
     },
     {
       "filename" : "AppIcon-60@2x.png",
