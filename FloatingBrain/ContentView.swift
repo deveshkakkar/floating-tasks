@@ -222,9 +222,14 @@ struct ContentView: View {
                     HStack(spacing: 14) {
                         Image(systemName: task.completed ? "checkmark.circle.fill" : "circle")
                             .font(.title).foregroundStyle(task.completed ? FloatingBrainPalette.success : FloatingBrainPalette.inkSecondary)
-                        Text(task.text).font(.title3).strikethrough(task.completed)
-                            .foregroundStyle(task.completed ? FloatingBrainPalette.inkSecondary : FloatingBrainPalette.ink)
-                            .multilineTextAlignment(.leading)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(task.text).font(.title3).strikethrough(task.completed)
+                                .foregroundStyle(task.completed ? FloatingBrainPalette.inkSecondary : FloatingBrainPalette.ink)
+                            if let reason = task.reason, !task.completed, reason != "Daily rotation" {
+                                Text(verbatim: reason).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        .multilineTextAlignment(.leading)
                         Spacer(minLength: 0)
                     }
                     .padding(.vertical, 14).frame(minHeight: 78).contentShape(Rectangle())
@@ -232,6 +237,7 @@ struct ContentView: View {
                 .buttonStyle(.plain)
                 .disabled(task.completed)
                 .accessibilityLabel(task.completed ? "Completed \(task.text)" : "Finish \(task.text)")
+                .accessibilityHint(task.reason ?? "")
                 if let error = viewModel.completionErrors[task.id] {
                     Text(error).foregroundStyle(FloatingBrainPalette.danger)
                 }

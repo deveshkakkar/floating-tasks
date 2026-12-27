@@ -690,7 +690,7 @@ final class DashboardViewModel: ObservableObject {
             if slot.completed == true { pending.remove(slot.externalID) }
             let completed = slot.completed ?? (sameDay && checked.contains(slot.externalID))
             return DailyTask(id: slot.externalID, text: slot.text, priority: slot.priority,
-                             completed: completed || pending.contains(slot.externalID), source: slot.source)
+                             completed: completed || pending.contains(slot.externalID), source: slot.source, reason: slot.reason)
         }
         publish(DailySnapshot(sessionID: sessionID, selectionDate: selection.date, updatedAt: Date(),
                               tasks: tasks, pendingCompletions: pending))

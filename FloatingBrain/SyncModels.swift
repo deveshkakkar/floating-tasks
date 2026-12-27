@@ -58,6 +58,7 @@ struct DailySelectionResponse: Decodable, Equatable {
 
 struct DailySelectionItem: Decodable, Equatable {
     let slot: Int
+    var reason: String? = nil
     let source: String?
     let completed: Bool?
     let externalID: String
@@ -65,7 +66,7 @@ struct DailySelectionItem: Decodable, Equatable {
     let priority: Int
 
     enum CodingKeys: String, CodingKey {
-        case slot, source, completed
+        case slot, source, completed, reason
         case externalID = "externalId"
         case text
         case priority

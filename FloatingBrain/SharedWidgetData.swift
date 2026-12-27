@@ -47,13 +47,15 @@ struct DailyTask: Codable, Equatable, Identifiable {
     let text: String
     let priority: Int
     let source: String?
+    let reason: String?
     var completed: Bool = false
 
     enum CodingKeys: String, CodingKey {
-        case id, text, priority, completed, source
+        case id, text, priority, completed, source, reason
     }
 
-    init(id: String, text: String, priority: Int = 0, completed: Bool = false, source: String? = nil) {
+    init(id: String, text: String, priority: Int = 0, completed: Bool = false, source: String? = nil, reason: String? = nil) {
+        self.reason = reason
         self.source = source
         self.id = id
         self.text = text
@@ -63,6 +65,7 @@ struct DailyTask: Codable, Equatable, Identifiable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        reason = try container.decodeIfPresent(String.self, forKey: .reason)
         source = try container.decodeIfPresent(String.self, forKey: .source)
         id = try container.decode(String.self, forKey: .id)
         text = try container.decode(String.self, forKey: .text)
