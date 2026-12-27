@@ -37,6 +37,14 @@ Use Xcode on macOS with an iOS 17 or newer SDK. Open `FloatingBrain.xcodeproj` a
 5. Sign in and use **Add task** to save a fictional task. Check **All tasks** for the result. Use **Edit Today** to choose up to three tasks in order, even if the day started empty. **Pick 3 for me** previews a random set of active tasks. Tap it again to reshuffle. Save updates Today, the widget and the dashboard. Cancel keeps your previous choices.
 6. To import Apple tasks, create a Reminders list named **Floating Brain**, add some sample tasks, and connect it in Settings. Review the sync behavior below before uploading.
 
+### Managing tasks and morning reminders
+
+In **All tasks**, use the menu beside a cloud task to edit its title, archive it or confirm deletion. Restore archived tasks from the archive button. Apple tasks stay under Apple Reminders control. New cloud captures no longer expire automatically. Older deployments need the [retention migration](scripts/README.md#retain-existing-cloud-tasks).
+
+Open **Settings → Enable 8 AM reminder** to allow notifications independently of Apple Reminders access. The app asks the server for the selection that will be visible at the next 8 AM on the phone. This can reserve tomorrow’s list before midnight. Edit Today can still change it once the day starts.
+
+The phone schedules one dated alert with the selected titles and six more mornings of generic reminders. Opening the app or a successful background refresh renews the schedule. If the next selection is unavailable, the notification invites you to open Today. Changes made elsewhere after the last refresh cannot update an offline phone.
+
 ### Dashboard and agent access
 
 Open **Settings → Integrations** to create a named, expiring connection. Choose **Read tasks** for a dashboard or **Submit suggestions** for an agent. Save the token when it appears. You can revoke an individual connection without signing out. The [API guide](sam/README.md#connect-a-dashboard) covers the server-side setup.

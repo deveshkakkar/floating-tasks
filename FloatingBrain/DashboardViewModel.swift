@@ -35,6 +35,7 @@ final class DashboardViewModel: ObservableObject {
     @Published private(set) var isCheckingBackend = false
 
     private let reminderService: any ReminderAccessService
+    @Published private(set) var notificationStatus: String?
     private let taskNotificationScheduler: any TaskNotificationScheduling
     private let syncService: any ReminderSyncService
     private let signInService: any SignInService
@@ -180,19 +181,17 @@ final class DashboardViewModel: ObservableObject {
         let current = session
         if state.authentication == .signedIn {
             do {
-                let tasks = try await loadDailyTasksFromServer()
-                if state.remindersPermission == .authorized {
-                    try? await taskNotificationScheduler.scheduleDailyTaskNotification(for: tasks)
-                }
+                try await loadDailyTasksFromServer()
             } catch is CancellationError {
                 return
             } catch {
                 guard current == session else { return }
                 handleSessionError(error)
                 reminderError = error.localizedDescription
+                await scheduleMorning()
             }
         } else {
-            try? await taskNotificationScheduler.scheduleDailyTaskNotification(for: [])
+            taskNotificationScheduler.cancel()
         }
 
         guard current == session, state.remindersPermission == .authorized else { return }
@@ -255,11 +254,12 @@ final class DashboardViewModel: ObservableObject {
             state.result = result
             if case let .succeeded(date) = result {
                 if foregroundSyncEnabled { lastUpload = (digest, date) }
-                // Only the existing explicit flow may request notification access.
-                guard !automatic else { return }
+                if automatic {
+                    await scheduleMorning()
+                    return
+                }
                 do {
-                    let selectedTasks = try await loadDailyTasksFromServer()
-                    try? await taskNotificationScheduler.scheduleDailyTaskNotification(for: selectedTasks)
+                    try await loadDailyTasksFromServer()
                 } catch {
                     // The upload succeeded; cloud notification refresh can retry on the next refresh.
                 }
@@ -282,7 +282,7 @@ final class DashboardViewModel: ObservableObject {
             try await syncService.capture(tasks: captures)
             guard current == session else { return }
             inbox.remove(ids: Set(captures.map(\.id)))
-            _ = try await loadDailyTasksFromServer()
+            try await loadDailyTasksFromServer()
         } catch {
             if current == session { handleSessionError(error) }
             // Keep captures queued for the next refresh when the network is unavailable.
@@ -432,6 +432,7 @@ final class DashboardViewModel: ObservableObject {
             guard current == session else { return false }
             pendingSave = nil
             captureMessage = "Saved to All Tasks."
+            Task { await scheduleMorning() }
             return true
         } catch {
             guard current == session else { return false }
@@ -484,6 +485,7 @@ final class DashboardViewModel: ObservableObject {
                 updated.pendingCompletions = (updated.pendingCompletions ?? []).union([id])
                 publish(updated)
             }
+            await scheduleMorning()
         } catch {
             guard current == session else { return }
             handleSessionError(error)
@@ -540,7 +542,10 @@ final class DashboardViewModel: ObservableObject {
             }
             suggestionRevision += 1
             suggestions.removeAll { $0.id == suggestion.id }
-            if title != nil { captureMessage = "Saved to All Tasks." }
+            if title != nil {
+                captureMessage = "Saved to All Tasks."
+                await scheduleMorning()
+            }
         } catch ReminderSyncAPIError.serverError(409) {
             await refreshSuggestions()
             throw ReminderSyncAPIError.serverError(statusCode: 409)
@@ -597,20 +602,18 @@ final class DashboardViewModel: ObservableObject {
         allTasksError = nil
         archivedTasks = []
         archivedTasksError = nil
-        if state.authentication == .signedOut {
-            Task {
-                try? await taskNotificationScheduler.scheduleDailyTaskNotification(for: [])
-            }
-        }
+        taskNotificationScheduler.cancel()
+        notificationStatus = nil
     }
 
-    private func loadDailyTasksFromServer() async throws -> [SyncReminder] {
+    private func loadDailyTasksFromServer() async throws {
         fetchRevision += 1
         let revision = fetchRevision
         let current = session
         let selection = try await syncService.fetchDailySelection()
         guard current == session, revision == fetchRevision else { throw CancellationError() }
-        return applySelection(selection)
+        applySelection(selection)
+        await scheduleMorning()
     }
 
     func todayDraft() async throws -> TodayDraft {
@@ -632,10 +635,29 @@ final class DashboardViewModel: ObservableObject {
         let selection: DailySelectionResponse = try await ownerRequest("reminders/daily", body: body)
         fetchRevision += 1
         reminderError = nil
-        _ = applySelection(selection)
+        applySelection(selection)
+        await scheduleMorning()
     }
 
-    private func applySelection(_ selection: DailySelectionResponse) -> [SyncReminder] {
+    func scheduleMorning(requestPermission: Bool = false) async {
+        guard state.authentication == .signedIn else { return }
+        let current = session
+        do {
+            try await taskNotificationScheduler.schedule(requestPermission: requestPermission) { date in
+                guard current == self.session else { throw CancellationError() }
+                let body = try JSONEncoder().encode(["deliveryAt": date.ISO8601Format()])
+                let selection: DailySelectionResponse = try await self.ownerRequest("reminders/notification", body: body)
+                return selection
+            }
+            if current == session {
+                notificationStatus = requestPermission ? "8 AM reminder enabled." : nil
+            }
+        } catch {
+            if current == session { notificationStatus = error.localizedDescription }
+        }
+    }
+
+    private func applySelection(_ selection: DailySelectionResponse) {
         let sameDay = snapshot?.selectionDate == selection.date
         var pending = sameDay ? snapshot?.pendingCompletions ?? [] : []
         let checked = Set(dailyTasks.filter(\.completed).map(\.id))
@@ -649,7 +671,6 @@ final class DashboardViewModel: ObservableObject {
         }
         publish(DailySnapshot(sessionID: sessionID, selectionDate: selection.date, updatedAt: Date(),
                               tasks: tasks, pendingCompletions: pending))
-        return zip(slots, tasks).compactMap { slot, task in task.completed ? nil : slot.reminder }
     }
 
     private func publish(_ value: DailySnapshot?) {

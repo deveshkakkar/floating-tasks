@@ -43,6 +43,8 @@ Authenticated routes use the Cognito JWT subject to identify the user:
 
 | Method and path | Purpose |
 | --- | --- |
+| `POST /v1/reminders/manage` | Owner-only cloud task changes. Send `externalId` and `action` (edit, archive, restore, delete). Edits require `text`. Deletion requires `confirm` equal to `DELETE`. |
+| `POST /v1/reminders/notification` | Reserve or read the selection for the next 8 AM alert. Send the intended instant as `deliveryAt` in ISO 8601 format, within the next 26 hours. The server applies the same day boundary as Today. |
 | `POST /v1/reminders/sync` | Reconcile a full Apple Reminders snapshot, including explicit completions |
 | `GET /v1/reminders/active` | Read active tasks and the time of the last successful Reminders upload |
 | `GET /v1/reminders/daily` | Read or materialize the day's ordered selection |

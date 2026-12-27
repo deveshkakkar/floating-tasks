@@ -12,44 +12,70 @@ enum TaskNotificationSchedulerError: LocalizedError, Equatable {
 }
 
 protocol TaskNotificationScheduling {
-    func scheduleDailyTaskNotification(for tasks: [SyncReminder]) async throws
+    @MainActor func cancel()
+    @MainActor func schedule(requestPermission: Bool, selection: (Date) async throws -> DailySelectionResponse) async throws
 }
 
-struct LocalTaskNotificationScheduler: TaskNotificationScheduling {
+final class LocalTaskNotificationScheduler: TaskNotificationScheduling {
     static let identifier = "com.floatingbrain.app.daily-tasks"
-
     private let center: UNUserNotificationCenter
+    private var revision = 0
 
     init(center: UNUserNotificationCenter = .current()) {
         self.center = center
     }
 
-    func scheduleDailyTaskNotification(for tasks: [SyncReminder]) async throws {
-        center.removePendingNotificationRequests(withIdentifiers: [Self.identifier])
-        guard !tasks.isEmpty else { return }
+    private static let identifiers = [identifier] + (1...6).map { identifier + ".\($0)" }
 
-        guard try await center.requestAuthorization(options: [.alert, .sound]) else {
-            throw TaskNotificationSchedulerError.permissionDenied
-        }
+    @MainActor func cancel() {
+        revision += 1
+        center.removePendingNotificationRequests(withIdentifiers: Self.identifiers)
+    }
 
-        let selectedTasks = Array(tasks.prefix(3))
+    static func nextMorning(after now: Date, calendar: Calendar = .current) -> Date? {
+        calendar.nextDate(after: now, matching: DateComponents(hour: 8, minute: 0, second: 0), matchingPolicy: .nextTime)
+    }
+
+    static func request(for date: Date, selection: DailySelectionResponse?, offset: Int = 0,
+                        calendar: Calendar = .current) -> UNNotificationRequest {
         let content = UNMutableNotificationContent()
-        content.title = "Three tasks for today"
-        content.body = selectedTasks.enumerated().map { index, task in
-            "\(index + 1). \(task.text)"
+        let tasks = (selection?.items ?? []).sorted { $0.slot < $1.slot }.prefix(3)
+        content.title = "Floating Brain"
+        content.body = tasks.isEmpty ? "Open Today to choose your tasks." : tasks.map {
+            "\($0.completed == true ? "✓" : "\($0.slot).") \($0.text)"
         }.joined(separator: "\n")
         content.sound = .default
-        content.userInfo = ["reminderIDs": selectedTasks.map(\.externalID)]
+        content.userInfo = ["reminderIDs": tasks.map(\.externalID)]
+        let components = calendar.dateComponents([.year, .month, .day, .hour, .minute, .timeZone], from: date)
+        return UNNotificationRequest(identifier: identifiers[offset], content: content,
+            trigger: UNCalendarNotificationTrigger(dateMatching: components, repeats: false))
+    }
 
-        var date = DateComponents()
-        date.hour = 8
-        date.minute = 0
-        let request = UNNotificationRequest(
-            identifier: Self.identifier,
-            content: content,
-            trigger: UNCalendarNotificationTrigger(dateMatching: date, repeats: true)
-        )
-        try await center.add(request)
+    @MainActor func schedule(requestPermission: Bool,
+                             selection: (Date) async throws -> DailySelectionResponse) async throws {
+        revision += 1
+        let current = revision
+        let settings = await center.notificationSettings()
+        guard current == revision else { return }
+        if settings.authorizationStatus == .notDetermined && requestPermission {
+            guard try await center.requestAuthorization(options: [.alert, .sound]) else {
+                throw TaskNotificationSchedulerError.permissionDenied
+            }
+        } else if ![.authorized, .provisional, .ephemeral].contains(settings.authorizationStatus) {
+            cancel()
+            if requestPermission { throw TaskNotificationSchedulerError.permissionDenied }
+            return
+        }
+        guard current == revision, let morning = Self.nextMorning(after: Date()) else { return }
+        // Replace the legacy repeating request even if the server is unavailable.
+        center.removePendingNotificationRequests(withIdentifiers: Self.identifiers)
+        for offset in Self.identifiers.indices {
+            guard current == revision, let date = Calendar.current.date(byAdding: .day, value: offset, to: morning) else { return }
+            try await center.add(Self.request(for: date, selection: nil, offset: offset))
+        }
+        let plan = try await selection(morning)
+        guard current == revision, morning > Date(), !plan.items.isEmpty else { return }
+        try await center.add(Self.request(for: morning, selection: plan))
     }
 }
 

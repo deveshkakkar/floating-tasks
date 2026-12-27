@@ -36,9 +36,17 @@ final class DashboardViewModelTests: XCTestCase {
 
 private final class MockTaskNotificationScheduler: TaskNotificationScheduling {
     private(set) var scheduledTaskCount: Int?
+    var permissionRequests = 0
+    var requestedDate: Date?
+    var selectedIDs: [String] = []
 
-    func scheduleDailyTaskNotification(for tasks: [SyncReminder]) async throws {
-        scheduledTaskCount = tasks.count
+    func cancel() { scheduledTaskCount = 0 }
+    func schedule(requestPermission: Bool, selection: (Date) async throws -> DailySelectionResponse) async throws {
+        if requestPermission { permissionRequests += 1 }
+        if let requestedDate {
+            selectedIDs = try await selection(requestedDate).items.map(\.externalID)
+        }
+        scheduledTaskCount = 1
     }
 }
 
@@ -153,7 +161,7 @@ final class ForegroundSyncTests: XCTestCase {
         vm.setForegroundActive(true)
         await vm.scheduledForegroundSync?.value
         XCTAssertEqual(cloud.uploads.count, 2)
-        XCTAssertNil(notifications.scheduledTaskCount)
+        XCTAssertEqual(notifications.permissionRequests, 0, "Automatic uploads must never prompt for permission")
         XCTAssertFalse(access.requestedAccess)
     }
 
@@ -530,6 +538,26 @@ final class CloudDashboardTests: XCTestCase {
         await vm.refreshSuggestions()
         vm.signOut()
         XCTAssertTrue(vm.suggestions.isEmpty)
+    }
+
+    func testCloudOnlyNotificationReservesTheDeliverySelectionWithoutReplacingToday() async {
+        let clock = MockTaskNotificationScheduler()
+        clock.requestedDate = Date(timeIntervalSince1970: 1_800_000_000)
+        let vm = DashboardViewModel(state: SyncState(authentication: .signedIn), reminderService: apple,
+            taskNotificationScheduler: clock, syncService: cloud, authenticationSession: account, widgetStore: store)
+        cloud.daily = { [data = selection()] in data }
+        cloud.ownerHandler = { path, body in
+            XCTAssertEqual(path, "reminders/notification")
+            let request = try JSONDecoder().decode([String: String].self, from: XCTUnwrap(body))
+            XCTAssertEqual(request["deliveryAt"], clock.requestedDate?.ISO8601Format())
+            return Data(#"{"date":"2027-01-15","generatedAt":"2027-01-14T10:00:00Z","items":[{"slot":1,"externalId":"next","text":"Tomorrow","priority":0}]}"#.utf8)
+        }
+        await vm.refreshReminderStatus()
+        XCTAssertEqual(clock.selectedIDs, ["next"])
+        XCTAssertEqual(vm.dailyTasks.map(\.id), ["one", "two"])
+        XCTAssertFalse(apple.requestedAccess)
+        vm.signOut()
+        XCTAssertEqual(clock.scheduledTaskCount, 0)
     }
 
     func testCloudTaskManagementUsesOwnerAPIAndRefreshesToday() async throws {

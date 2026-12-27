@@ -106,6 +106,14 @@ struct ContentView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 accountCard
+                Button {
+                    Task { await viewModel.scheduleMorning(requestPermission: true) }
+                } label: {
+                    Label("Enable 8 AM reminder", systemImage: "bell")
+                }
+                if let status = viewModel.notificationStatus {
+                    Text(status).font(.footnote)
+                }
                 if viewModel.state.remindersPermission == .authorized {
                     syncCard
                 } else if viewModel.state.remindersPermission == .notDetermined {

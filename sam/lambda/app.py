@@ -336,12 +336,12 @@ def _is_conditional_write_conflict(error):
     return getattr(error, "response", {}).get("Error", {}).get("Code") == "ConditionalCheckFailedException"
 
 
-def ensure_daily_selection(user_id, date_key=None, generated_at=None, table=None):
+def ensure_daily_selection(user_id, date_key=None, generated_at=None, table=None, *, delivery=None):
     table = table or TABLE
     date_key = date_key or selection_date()
     generated_at = generated_at or now_iso()
     key = {"PK": f"USER#{user_id}", "SK": f"DAILY#{date_key}"}
-    existing = table.get_item(Key=key).get("Item")
+    existing = table.get_item(Key=key, ConsistentRead=True).get("Item")
     if existing:
         return existing
 
@@ -349,9 +349,14 @@ def ensure_daily_selection(user_id, date_key=None, generated_at=None, table=None
         user_id,
         date_key,
         generated_at,
-        _query_all_reminders(table, key["PK"]),
+        _query_all_reminders(table, key["PK"], consistent=delivery is not None),
         _query_recent_daily_selections(table, key["PK"], date_key),
     )
+    if delivery is not None:
+        # Do not reserve an empty morning before the owner has captured any tasks.
+        if not item["items"]:
+            return item
+        item["expiresAt"] = int(delivery.timestamp()) + DAILY_SELECTION_TTL_SECONDS
     try:
         table.put_item(Item=item, ConditionExpression="attribute_not_exists(PK)")
         archive_history_event(
@@ -365,7 +370,7 @@ def ensure_daily_selection(user_id, date_key=None, generated_at=None, table=None
     except Exception as error:
         if not _is_conditional_write_conflict(error):
             raise
-        return table.get_item(Key=key)["Item"]
+        return table.get_item(Key=key, ConsistentRead=True)["Item"]
 
 
 def edit_daily_handler(event, _context):

@@ -118,3 +118,29 @@ extension SyncModelsTests {
         XCTAssertNotNil(list.items.first?.lastUsedAt)
     }
 }
+
+import UserNotifications
+
+extension SyncModelsTests {
+    func testEightAMUsesDeliveryDateAndServerOrderWithoutRepeating() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+        let now = try Date.ISO8601FormatStyle().parse("2026-03-07T14:00:00Z")
+        let delivery = try XCTUnwrap(LocalTaskNotificationScheduler.nextMorning(after: now, calendar: calendar))
+        XCTAssertEqual(delivery.ISO8601Format(), "2026-03-08T12:00:00Z")
+        let selection = DailySelectionResponse(date: "2026-03-08", generatedAt: now, items: [
+            DailySelectionItem(slot: 2, source: nil, completed: true, externalID: "b", text: "Second", priority: 0),
+            DailySelectionItem(slot: 1, source: nil, completed: false, externalID: "a", text: "First", priority: 0)
+        ])
+        let request = LocalTaskNotificationScheduler.request(for: delivery, selection: selection, calendar: calendar)
+        XCTAssertEqual(request.content.body, "1. First\n✓ Second")
+        XCTAssertEqual(request.content.userInfo["reminderIDs"] as? [String], ["a", "b"])
+        let trigger = try XCTUnwrap(request.trigger as? UNCalendarNotificationTrigger)
+        XCTAssertFalse(trigger.repeats)
+        XCTAssertEqual(trigger.dateComponents.day, 8)
+        XCTAssertEqual(trigger.dateComponents.hour, 8)
+        let fallback = LocalTaskNotificationScheduler.request(for: delivery, selection: nil)
+        XCTAssertFalse(fallback.content.body.contains("First"))
+        XCTAssertEqual(fallback.identifier, request.identifier)
+    }
+}
