@@ -515,6 +515,60 @@ final class CloudDashboardTests: XCTestCase {
         XCTAssertEqual(Set(short.selected), ["one", "two"])
     }
 
+    func testWidgetRetriesOnlyTheCurrentSessionAndClearsOnSignOut() async {
+        let vm = model()
+        let day = selection()
+        cloud.daily = { day }
+        await vm.refreshReminderStatus()
+        let other = WidgetCompletionEvent(sessionID: UUID(), taskID: "other", source: "AI")
+        let event = WidgetCompletionEvent(sessionID: account.sessionID!, taskID: "one", source: "SHARE_EXTENSION")
+        store.pendingCompletions = [other, event]
+        cloud.completionError = .transport("Offline")
+        await vm.processWidgetCompletions()
+        XCTAssertEqual(store.pendingCompletions, [other, event])
+        cloud.completionError = nil
+        await vm.processWidgetCompletions()
+        XCTAssertEqual(cloud.completed, ["one"])
+        XCTAssertEqual(store.pendingCompletions, [other])
+        vm.signOut()
+        XCTAssertTrue(store.pendingCompletions.isEmpty)
+    }
+
+    func testRepeatRuleRoundTripsAndCanBeStopped() async throws {
+        let vm = model()
+        let json = Data(#"{"externalId":"one","text":"Task","completed":false,"priority":0,"source":"AI","recurrence":{"frequency":"custom","unit":"weeks","interval":2}}"#.utf8)
+        let task = try JSONDecoder().decode(SyncReminder.self, from: json)
+        let rule = try XCTUnwrap(task.recurrence)
+        XCTAssertEqual(rule.interval, 2)
+        var bodies: [[String: Any]] = []
+        cloud.ownerHandler = { path, body in
+            XCTAssertEqual(path, "reminders/manage")
+            bodies.append(try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(body)) as? [String: Any]))
+            return Data(#"{"ok":true}"#.utf8)
+        }
+        let saved = await vm.setRecurrence(task, rule: rule)
+        let stopped = await vm.setRecurrence(task, rule: nil)
+        XCTAssertTrue(saved && stopped)
+        XCTAssertEqual((bodies.first?["recurrence"] as? [String: Any])?["unit"] as? String, "weeks")
+        XCTAssertEqual(bodies.last?["stop"] as? Bool, true)
+    }
+
+    func testDailyApprovalIncludesVisibleIDsAndRefreshesTheSelection() async throws {
+        let vm = model()
+        let day = selection()
+        cloud.daily = { day }
+        await vm.refreshReminderStatus()
+        let suggestion = try JSONDecoder().decode(TaskSuggestion.self, from: Data(#"{"id":"abc","agent":"Desk","title":"Proposed Today","rationale":"","picks":[{"externalId":"first","text":"First","reason":"Due"}]}"#.utf8))
+        cloud.ownerHandler = { path, body in
+            let request = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(body)) as? [String: Any])
+            XCTAssertEqual(request["previousIds"] as? [String], ["one", "two"])
+            return Data(#"{"status":"ACCEPTED"}"#.utf8)
+        }
+        cloud.daily = { DailySelectionResponse(date: day.date, generatedAt: Date(), items: day.items.prefix(1).map { $0 }) }
+        try await vm.decide(suggestion, title: suggestion.title)
+        XCTAssertEqual(store.snapshot?.tasks.map(\.id), ["one"])
+    }
+
     func testReviewPreservesTodayAndSendsEditedTitle() async throws {
         let vm = model()
         cloud.daily = { [data = selection()] in data }
