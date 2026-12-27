@@ -407,6 +407,26 @@ final class DashboardViewModel: ObservableObject {
         }
     }
 
+    func setRecurrence(_ task: SyncReminder, rule: RecurrenceRule?) async -> Bool {
+        guard task.canManage else { return false }
+        struct Change: Encodable {
+            let externalId: String
+            let action = "recurrence"
+            let recurrence: RecurrenceRule?
+            let stop: Bool
+        }
+        do {
+            let body = try JSONEncoder().encode(Change(externalId: task.id, recurrence: rule, stop: rule == nil))
+            let result: TaskManagementResponse = try await ownerRequest("reminders/manage", body: body)
+            guard result.ok else { throw ReminderSyncAPIError.invalidResponse }
+            await loadAllTasksPage(reset: true)
+            return true
+        } catch {
+            allTasksError = error.localizedDescription
+            return false
+        }
+    }
+
     func completeAllTask(_ task: SyncReminder) async {
         guard !task.completed else { return }
         await complete(id: task.id, source: task.source)

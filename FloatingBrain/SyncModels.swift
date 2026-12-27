@@ -9,6 +9,7 @@ struct SyncReminder: Codable, Equatable, Identifiable {
     let modifiedAt: Date?
     let dueAt: Date?
     let priority: Int
+    var recurrence: RecurrenceRule? = nil
 
     var id: String { externalID }
     var canManage: Bool {
@@ -21,9 +22,15 @@ struct SyncReminder: Codable, Equatable, Identifiable {
         case completed, source
         case createdAt
         case modifiedAt
-        case dueAt
+        case dueAt, recurrence
         case priority
     }
+}
+
+struct RecurrenceRule: Codable, Equatable {
+    let frequency: String
+    let interval: Int
+    let unit: String?
 }
 
 struct ArchivedReminder: Decodable, Equatable, Identifiable {

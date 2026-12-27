@@ -333,6 +333,7 @@ private struct AllTasksView: View {
     @ObservedObject var viewModel: DashboardViewModel
     @State private var isShowingAddReminder = false
     @State private var editingTask: SyncReminder?
+    @State private var repeatingTask: SyncReminder?
     @State private var deletingTask: SyncReminder?
 
     var body: some View {
@@ -356,9 +357,13 @@ private struct AllTasksView: View {
                         .foregroundStyle(task.completed ? FloatingBrainPalette.inkSecondary : FloatingBrainPalette.ink)
                         .padding(.vertical, 6)
                     Spacer(minLength: 0)
+                    if task.recurrence != nil {
+                        Image(systemName: "repeat").accessibilityLabel("Repeating task")
+                    }
                     if task.canManage {
                         Menu {
                             Button("Edit") { editingTask = task }
+                            Button("Repeat…") { repeatingTask = task }
                             Button("Archive") { Task { await viewModel.archiveCloudTask(task) } }
                             Button("Delete", role: .destructive) { deletingTask = task }
                         } label: {
@@ -416,6 +421,9 @@ private struct AllTasksView: View {
         .sheet(isPresented: $isShowingAddReminder) {
             AddReminderView(viewModel: viewModel)
                 .presentationDetents([.medium])
+        }
+        .sheet(item: $repeatingTask) { task in
+            RepeatTaskView(task: task, viewModel: viewModel)
         }
         .sheet(item: $editingTask) { task in
             EditCloudTaskView(task: task, viewModel: viewModel)
@@ -895,6 +903,73 @@ private struct TodayEditor: View {
             conflict = false
         } catch {
             message = error.localizedDescription
+        }
+    }
+}
+
+@MainActor
+private struct RepeatTaskView: View {
+    let task: SyncReminder
+    @ObservedObject var viewModel: DashboardViewModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var frequency: String
+    @State private var interval: Int
+    @State private var unit: String
+    @State private var busy = false
+    @State private var failed = false
+
+    init(task: SyncReminder, viewModel: DashboardViewModel) {
+        self.task = task
+        self.viewModel = viewModel
+        _frequency = State(initialValue: task.recurrence?.frequency ?? "none")
+        _interval = State(initialValue: task.recurrence?.interval ?? 1)
+        _unit = State(initialValue: task.recurrence?.unit ?? "days")
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text(task.text)
+                    Picker("Repeat", selection: $frequency) {
+                        Text("Never").tag("none")
+                        Text("Daily").tag("daily")
+                        Text("Weekly").tag("weekly")
+                        Text("Custom").tag("custom")
+                    }
+                    if frequency == "custom" {
+                        Stepper("Every \(interval)", value: $interval, in: 1...365)
+                        Picker("Unit", selection: $unit) {
+                            Text("Days").tag("days")
+                            Text("Weeks").tag("weeks")
+                        }
+                    }
+                    if let due = task.dueAt { Text("Due \(due.formatted())") }
+                } footer: {
+                    Text("Completing this task creates the next occurrence. Missed dates are skipped. Choose Never to stop repeating.")
+                }
+                if failed { Text(viewModel.allTasksError ?? "Couldn’t save the repeat schedule.").foregroundStyle(.red) }
+            }
+            .navigationTitle("Repeat task")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        let custom = frequency == "custom"
+                        let rule = frequency == "none" ? nil : RecurrenceRule(frequency: frequency,
+                            interval: custom ? interval : 1, unit: custom ? unit : nil)
+                        busy = true
+                        Task {
+                            if await viewModel.setRecurrence(task, rule: rule) { dismiss() }
+                            else { failed = true }
+                            busy = false
+                        }
+                    }
+                }
+            }
+            .disabled(busy)
+            .interactiveDismissDisabled(busy)
         }
     }
 }

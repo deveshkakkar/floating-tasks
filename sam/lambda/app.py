@@ -142,6 +142,8 @@ def active_reminder_items(records):
             "dueAt": record.get("dueAt"),
             "priority": int(record.get("priority", 0)),
         }
+        if record.get("recurrence"):
+            item["recurrence"] = record["recurrence"]
         if record.get("source") is not None:
             item["source"] = record["source"]
         items.append(item)
@@ -168,6 +170,35 @@ def deleted_reminder_items(records):
 
 
 MANAGED_CLOUD_SOURCES = {"SHARE_EXTENSION", "PHOTON", "AI"}
+FREQUENCIES = {"daily", "weekly", "custom"}
+
+
+def validate_rule(value):
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ValueError("invalid rule")
+    frequency = value.get("frequency")
+    interval = value.get("interval", 1)
+    if frequency not in FREQUENCIES or type(interval) is not int or not 1 <= interval <= 365:
+        raise ValueError("invalid frequency or interval")
+    rule = {"frequency": frequency, "interval": interval}
+    if frequency == "custom":
+        if value.get("unit") not in {"days", "weeks"}:
+            raise ValueError("invalid unit")
+        rule["unit"] = value["unit"]
+    return rule
+
+
+def next_due(previous, rule, completed_at):
+    zone = ZoneInfo(os.environ.get("SELECTION_TIME_ZONE", DEFAULT_SELECTION_TIME_ZONE))
+    completed = datetime.fromisoformat(completed_at.replace("Z", "+00:00")).astimezone(zone)
+    anchor = datetime.fromisoformat((previous or completed_at).replace("Z", "+00:00")).astimezone(zone)
+    weeks = rule["frequency"] == "weekly" or rule.get("unit") == "weeks"
+    days = int(rule["interval"]) * (7 if weeks else 1)
+    # Skip missed occurrences and preserve local wall time across DST.
+    periods = max(1, (completed.date() - anchor.date()).days // days + 1)
+    return (anchor + timedelta(days=days * periods)).astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
 def _is_managed_cloud_record(record):
@@ -197,10 +228,14 @@ def manage_handler(event, _context):
         external_id = payload.get("externalId")
         action = payload.get("action")
         validate_identifier(external_id)
-        if action not in {"edit", "archive", "restore", "delete"}:
+        if action not in {"edit", "archive", "restore", "delete", "recurrence"}:
             raise ValueError("invalid action")
         if action == "delete" and payload.get("confirm") != "DELETE":
             return response(400, {"error": "delete_confirmation_required"})
+        if action == "recurrence":
+            recurrence = validate_rule(payload.get("recurrence"))
+            if recurrence is None and payload.get("stop") is not True:
+                raise ValueError("recurrence or stop required")
         if action == "edit":
             if not isinstance(payload.get("text"), str) or not payload["text"].strip():
                 raise ValueError("invalid text")
@@ -224,7 +259,14 @@ def manage_handler(event, _context):
 
     updated = dict(existing, modifiedAt=now_iso())
     updated.pop("expiresAt", None)
-    if action == "delete":
+    if action == "recurrence":
+        if payload.get("stop") is True:
+            updated.pop("recurrence", None)
+            updated.pop("dueAt", None)
+        else:
+            updated["recurrence"] = recurrence
+            updated["dueAt"] = existing.get("dueAt") or updated["modifiedAt"]
+    elif action == "delete":
         # Keep only the key and deletion marker so replaying a capture cannot bring it back.
         updated = dict(key, status="REMOVED", modifiedAt=updated["modifiedAt"])
     elif action == "edit":
@@ -767,20 +809,36 @@ def complete_handler(event, _context):
         return response(400, {"error": "invalid_request"})
 
     key = {"PK": f"USER#{user_id}", "SK": f"REMINDER#{external_id}"}
-    existing = TABLE.get_item(Key=key).get("Item")
+    existing = TABLE.get_item(Key=key, ConsistentRead=True).get("Item")
+    if existing and existing.get("status") == "COMPLETED" and existing.get("nextOccurrence"):
+        return response(200, {"completed": True, "externalId": external_id, "nextOccurrence": existing["nextOccurrence"]})
     if not existing or existing.get("status") != "ACTIVE":
         return response(404, {"error": "active_reminder_not_found"})
     if existing.get("source") == "APPLE_REMINDERS":
         return response(409, {"error": "complete_in_apple_reminders"})
 
-    completed = dict(existing)
     completed_at = now_iso()
-    completed["status"] = "COMPLETED"
-    completed["modifiedAt"] = completed_at
+    completed = dict(existing, status="COMPLETED", modifiedAt=completed_at)
     try:
-        _save_cloud_change(existing, completed)
+        if existing.get("recurrence"):
+            # A new identity keeps the completed slot checked. Both writes must succeed together.
+            next_id = "repeat:" + hashlib.sha256(external_id.encode()).hexdigest()
+            completed["nextOccurrence"] = next_id
+            following = dict(existing, SK=f"REMINDER#{next_id}", createdAt=completed_at,
+                             modifiedAt=completed_at, dueAt=next_due(existing.get("dueAt"), existing["recurrence"], completed_at))
+            following.pop("expiresAt", None)
+            TABLE.meta.client.transact_write_items(TransactItems=[
+                {"Put": {"TableName": TABLE.name, "Item": completed,
+                         "ConditionExpression": "#state = :active AND modifiedAt = :previous",
+                         "ExpressionAttributeNames": {"#state": "status"},
+                         "ExpressionAttributeValues": {":active": "ACTIVE", ":previous": existing["modifiedAt"]}}},
+                {"Put": {"TableName": TABLE.name, "Item": following,
+                         "ConditionExpression": "attribute_not_exists(PK)"}},
+            ])
+        else:
+            _save_cloud_change(existing, completed)
     except Exception as error:
-        if _is_conditional_write_conflict(error):
+        if _is_conditional_write_conflict(error) or getattr(error, "response", {}).get("Error", {}).get("Code") == "TransactionCanceledException":
             return response(409, {"error": "reminder_changed"})
         raise
     archive_history_event(
@@ -790,7 +848,7 @@ def complete_handler(event, _context):
         {"reminder": completed},
         external_id,
     )
-    return response(200, {"completed": True, "externalId": external_id})
+    return response(200, {"completed": True, "externalId": external_id, **({"nextOccurrence": next_id} if existing.get("recurrence") else {})})
 
 
 def verify_photon_signature(raw_body, timestamp, signature, secret, now=None):
