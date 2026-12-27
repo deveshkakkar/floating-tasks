@@ -174,6 +174,14 @@ struct TaskSuggestion: Decodable, Identifiable, Equatable {
     let title: String
     let agent: String
     let rationale: String
+    let picks: [ProposedTask]?
+}
+
+struct ProposedTask: Decodable, Identifiable, Equatable {
+    let externalId: String
+    let text: String
+    let reason: String
+    var id: String { externalId }
 }
 
 struct SuggestionList: Decodable {

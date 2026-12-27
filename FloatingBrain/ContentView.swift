@@ -776,14 +776,27 @@ private struct SuggestionEditor: View {
             if !suggestion.rationale.isEmpty {
                 Text(verbatim: suggestion.rationale).foregroundStyle(.secondary)
             }
-            TextField("Task title", text: $text, axis: .vertical)
-                .textFieldStyle(.roundedBorder)
-                .accessibilityLabel("Edit suggested task")
-            Text("Accepting adds this to All Tasks and keeps today’s selection unchanged.").font(.footnote)
+            if let picks = suggestion.picks {
+                Text("Proposed for Today").font(.headline)
+                ForEach(picks) { pick in
+                    VStack(alignment: .leading) {
+                        Text(verbatim: pick.text)
+                        Text(verbatim: pick.reason).font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                Text("This replaces today’s selection. Your other tasks stay in All Tasks.").font(.footnote)
+                Button("Use these three today") { decide(title: suggestion.title) }
+                    .buttonStyle(.borderedProminent)
+            } else {
+                TextField("Task title", text: $text, axis: .vertical)
+                    .textFieldStyle(.roundedBorder)
+                    .accessibilityLabel("Edit suggested task")
+                Text("Accepting adds this to All Tasks and keeps today’s selection unchanged.").font(.footnote)
+                Button("Accept into All Tasks") { decide(title: text) }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || text.count > 500)
+            }
             if let message { Text(message).foregroundStyle(.red) }
-            Button("Accept into All Tasks") { decide(title: text) }
-                .buttonStyle(.borderedProminent)
-                .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || text.count > 500)
             Button("Dismiss suggestion", role: .destructive) { decide(title: nil) }
                 .buttonStyle(.borderless)
             if saving { ProgressView() }

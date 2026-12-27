@@ -180,3 +180,13 @@ Owner review uses the same Cognito access token as the iPhone task list.
 to `POST /v1/suggestions/decide`. A repeated decision returns the original
 status. A competing decision returns 409. Accepted tasks enter All Tasks
 and become eligible at the next selection without touching Apple Reminders.
+
+### Propose a daily selection
+
+An agent with **both** `tasks:read` and `suggestions:write` may propose three distinct existing active tasks. Use the date from the daily feed and a fresh `Idempotency-Key` on the existing `POST /v1/agent/suggestions` route. A read-only connection cannot propose or approve anything.
+
+```json
+{"date":"2026-12-27","picks":[{"externalId":"a","reason":"Due today"},{"externalId":"b","reason":"Ready to collect"},{"externalId":"c","reason":"High priority"}]}
+```
+
+The service looks up titles in the owner's partition. On approval, the phone submits the current ordered IDs as `previousIds`. The transaction checks the selection version, titles and active status. If another edit won the race, reload Today and dismiss or replace the stale proposal. A proposal expires from review at the next server day boundary.

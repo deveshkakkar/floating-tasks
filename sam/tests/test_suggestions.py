@@ -94,3 +94,32 @@ class SuggestionTests(unittest.TestCase):
         writes = self.table.meta.client.transact_write_items.call_args.kwargs["TransactItems"]
         self.assertEqual(len(writes), 1)
         self.assertEqual(writes[0]["Update"]["ExpressionAttributeValues"][":decision"], "DISMISSED")
+
+    def test_daily_proposal_requires_both_scopes_and_owner_approval(self):
+        from unittest.mock import MagicMock
+        day = suggestions.app.selection_date()
+        payload = {"date": day, "picks": [{"externalId": str(i), "reason": "Priority"} for i in range(3)]}
+        self.event["body"] = json.dumps(payload)
+        for scope in ("tasks:read", "suggestions:write"):
+            self.auth["scopes"] = scope
+            self.assertEqual(suggestions.submit(self.event, None)["statusCode"], 403)
+        self.auth["scopes"] = "tasks:read,suggestions:write"
+        for i in range(3):
+            self.table.items[("USER#owner", f"REMINDER#{i}")] = {"text": f"Task {i}", "status": "ACTIVE"}
+        proposal = suggestions.submit(self.event, None)
+        self.assertEqual(proposal["statusCode"], 201)
+        self.assertEqual(proposal, suggestions.submit(self.event, None))
+        self.assertNotIn(("USER#owner", "DAILY#" + day), self.table.items)
+        self.table.name = "tasks"
+        self.table.meta = MagicMock()
+        self.table.items[("USER#owner", "DAILY#" + day)] = {"items": [], "generatedAt": "original"}
+        body = dict(json.loads(proposal["body"]), action="accept", previousIds=["changed"])
+        event = {"requestContext": {"http": {"method": "POST"}, "authorizer": {"jwt": {"claims": {"sub": "owner"}}}},
+                 "body": json.dumps(body)}
+        self.assertEqual(suggestions.review(event, None)["statusCode"], 409)
+        self.table.meta.client.transact_write_items.assert_not_called()
+        event["body"] = json.dumps(dict(body, previousIds=[]))
+        self.assertEqual(suggestions.review(event, None)["statusCode"], 200)
+        writes = self.table.meta.client.transact_write_items.call_args.kwargs["TransactItems"]
+        self.assertEqual(len([w for w in writes if "ConditionCheck" in w]), 3)
+        self.assertEqual([x["externalId"] for x in writes[-1]["Put"]["Item"]["items"]], ["0", "1", "2"])

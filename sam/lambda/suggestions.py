@@ -16,6 +16,32 @@ def _title(value):
     return value.strip()
 
 
+def _daily_proposal(owner, body):
+    if set(body) != {"picks", "date"} or body["date"] != app.selection_date():
+        raise ValueError("invalid day")
+    picks = body["picks"]
+    if not isinstance(picks, list) or len(picks) != 3:
+        raise ValueError("choose three")
+    pk = f"USER#{owner}"
+    seen = set()
+    slots = []
+    for index, pick in enumerate(picks, 1):
+        if not isinstance(pick, dict) or set(pick) != {"externalId", "reason"}:
+            raise ValueError("invalid pick")
+        identifier = pick["externalId"]
+        app.validate_identifier(identifier)
+        if identifier in seen:
+            raise ValueError("duplicate pick")
+        seen.add(identifier)
+        reason = _title(pick["reason"])
+        row = TABLE.get_item(Key={"PK": pk, "SK": "REMINDER#" + identifier}, ConsistentRead=True).get("Item")
+        if not row or row.get("status") != "ACTIVE":
+            raise ValueError("invalid reference")
+        slots.append({"slot": index, "externalId": identifier, "text": row["text"],
+                      "priority": row.get("priority", 0), "source": row.get("source"), "reason": reason})
+    return slots
+
+
 def submit(event, _context):
     auth = event.get("requestContext", {}).get("authorizer", {}).get("lambda", {})
     owner = auth.get("owner")
@@ -28,6 +54,10 @@ def submit(event, _context):
         return response(400, {"error": "invalid_idempotency_key"})
     try:
         body = app.parse_json_object(event)
+        if "picks" in body:
+            if "tasks:read" not in auth["scopes"].split(","):
+                return response(403, {"error": "insufficient_scope"})
+            return _submit_daily(auth, key, body)
         title = _title(body.get("title"))
         rationale = body.get("rationale", "")
         if not isinstance(rationale, str) or len(rationale) > 500 or body.keys() - {"title", "rationale"}:
@@ -52,6 +82,28 @@ def submit(event, _context):
     return response(201, {"id": identifier})
 
 
+def _submit_daily(auth, key, body):
+    owner = auth["owner"]
+    identifier = hashlib.sha256(f"{auth['integrationId']}:{key}".encode()).hexdigest()
+    digest = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
+    db_key = {"PK": f"USER#{owner}", "SK": f"SUGGESTION#{identifier}"}
+    existing = TABLE.get_item(Key=db_key, ConsistentRead=True).get("Item")
+    if not existing:
+        picks = _daily_proposal(owner, body)
+        proposal = dict(db_key, id=identifier, agent=auth["agentName"], integrationId=auth["integrationId"],
+                        status="PENDING", title="Proposed Today", rationale="", digest=digest,
+                        createdAt=app.now_iso(), picks=picks, date=body["date"])
+        try:
+            TABLE.put_item(Item=proposal, ConditionExpression="attribute_not_exists(PK)")
+        except Exception as error:
+            if not app._is_conditional_write_conflict(error):
+                raise
+            existing = TABLE.get_item(Key=db_key, ConsistentRead=True).get("Item")
+    if existing and existing["digest"] != digest:
+        return response(409, {"error": "idempotency_key_reused"})
+    return response(201, {"id": identifier})
+
+
 def _pending(pk):
     query = {
         "KeyConditionExpression": "PK = :pk AND begins_with(SK, :prefix)",
@@ -64,14 +116,16 @@ def _pending(pk):
     while True:
         page = TABLE.query(**query)
         for item in page.get("Items", []):
-            items.append({key: item[key] for key in ("id", "title", "agent", "rationale", "createdAt")})
+            if "picks" in item and item["date"] != app.selection_date():
+                continue
+            items.append({key: item[key] for key in ("id", "title", "agent", "rationale", "createdAt", "picks", "date") if key in item})
         if not page.get("LastEvaluatedKey"):
             break
         query["ExclusiveStartKey"] = page["LastEvaluatedKey"]
     return sorted(items, key=lambda row: row["createdAt"])
 
 
-def _decide(item, action, title):
+def _decide(item, action, title, previous_ids=None):
     now = app.now_iso()
     # Use the resource client's native Python value conversion, including nested transaction items.
     update = {
@@ -83,7 +137,24 @@ def _decide(item, action, title):
         "ExpressionAttributeValues": {":pending": "PENDING", ":decision": action, ":now": now, ":title": title},
     }
     writes = [{"Update": update}]
-    if action == "ACCEPTED":
+    if action == "ACCEPTED" and "picks" in item:
+        if item["date"] != app.selection_date():
+            raise ValueError("expired proposal")
+        key = {"PK": item["PK"], "SK": "DAILY#" + item["date"]}
+        current = TABLE.get_item(Key=key, ConsistentRead=True).get("Item")
+        if not current or [s["externalId"] for s in app._current_daily_items(current, TABLE, item["PK"])] != previous_ids:
+            raise ValueError("today changed")
+        for pick in item["picks"]:
+            writes.append({"ConditionCheck": {
+                "TableName": TABLE.name, "Key": {"PK": item["PK"], "SK": "REMINDER#" + pick["externalId"]},
+                "ConditionExpression": "#s = :active AND #t = :text",
+                "ExpressionAttributeNames": {"#s": "status", "#t": "text"},
+                "ExpressionAttributeValues": {":active": "ACTIVE", ":text": pick["text"]},
+            }})
+        writes.append({"Put": {"TableName": TABLE.name, "Item": dict(current, items=item["picks"], generatedAt=now),
+                               "ConditionExpression": "generatedAt = :before",
+                               "ExpressionAttributeValues": {":before": current["generatedAt"]}}})
+    elif action == "ACCEPTED":
         task = {
             "PK": item["PK"], "SK": "REMINDER#ai:" + item["id"], "entityType": "REMINDER",
             "text": title, "source": "AI", "status": "ACTIVE", "createdAt": now, "modifiedAt": now,
@@ -119,12 +190,16 @@ def review(event, _context):
         return response(400, {"error": "invalid_decision"})
     if item["status"] == "PENDING":
         try:
-            _decide(item, action, title)
+            _decide(item, action, title, body.get("previousIds"))
+        except ValueError:
+            return response(409, {"error": "proposal_stale"})
         except Exception as error:
             if getattr(error, "response", {}).get("Error", {}).get("Code") != "TransactionCanceledException":
                 raise
             item = TABLE.get_item(Key=key, ConsistentRead=True).get("Item", {})
             if item.get("status") == "PENDING":
+                if "picks" in item:
+                    return response(409, {"error": "proposal_stale"})
                 return response(503, {"error": "retry_decision"})
         else:
             return response(200, {"status": action})

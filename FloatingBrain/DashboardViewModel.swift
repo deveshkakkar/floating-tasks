@@ -552,9 +552,10 @@ final class DashboardViewModel: ObservableObject {
     }
 
     func decide(_ suggestion: TaskSuggestion, title: String?) async throws {
-        var decision = ["id": suggestion.id, "action": title == nil ? "dismiss" : "accept"]
+        var decision: [String: Any] = ["id": suggestion.id, "action": title == nil ? "dismiss" : "accept"]
         if let title { decision["title"] = title.trimmingCharacters(in: .whitespacesAndNewlines) }
-        let body = try JSONEncoder().encode(decision)
+        if suggestion.picks != nil && title != nil { decision["previousIds"] = dailyTasks.map(\.id) }
+        let body = try JSONSerialization.data(withJSONObject: decision)
         do {
             let result: SuggestionDecision = try await ownerRequest("suggestions/decide", body: body)
             guard result.status == (title == nil ? "DISMISSED" : "ACCEPTED") else {
@@ -562,7 +563,9 @@ final class DashboardViewModel: ObservableObject {
             }
             suggestionRevision += 1
             suggestions.removeAll { $0.id == suggestion.id }
-            if title != nil {
+            if suggestion.picks != nil && title != nil {
+                await refreshReminderStatus()
+            } else if title != nil {
                 captureMessage = "Saved to All Tasks."
                 await scheduleMorning()
             }

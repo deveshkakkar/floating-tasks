@@ -348,6 +348,7 @@ Resources:
             - Effect: Allow
               Action:
                 - dynamodb:GetItem
+                - dynamodb:ConditionCheckItem
                 - dynamodb:Query
                 - dynamodb:PutItem
                 - dynamodb:UpdateItem
