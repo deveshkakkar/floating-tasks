@@ -1,3 +1,6 @@
+MARKETING_VERSION = 0.1
+CURRENT_PROJECT_VERSION = 1
+
 // A fresh checkout has no cloud destination or signing identity.
 FLOATING_BRAIN_API_URL =
 COGNITO_AUTHORIZATION_ENDPOINT =

@@ -31,7 +31,7 @@ def main() -> int:
         run([sys.executable, "-m", "unittest", "discover", "-s", "scripts", "-p", "test_*.py", "-v"], python_path="scripts")
         for directory in ("FloatingBrain", "FloatingBrainWidget", "ShareExtension"):
             for path in (ROOT / directory).iterdir():
-                if path.suffix in {".plist", ".entitlements"}:
+                if path.suffix in {".plist", ".entitlements", ".xcprivacy"}:
                     plistlib.loads(path.read_bytes())
         for name in ("package.json", "package-lock.json"):
             json.loads((ROOT / "floating" / name).read_text())
