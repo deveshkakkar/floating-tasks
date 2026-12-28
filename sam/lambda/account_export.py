@@ -50,7 +50,7 @@ def _task(item):
         "createdAt": item.get("createdAt"),
         "modifiedAt": item.get("modifiedAt"),
         "dueAt": item.get("dueAt"),
-        "recurrence": {k: item["recurrence"][k] for k in ("frequency", "interval", "unit")
+        "recurrence": {k: item["recurrence"][k] for k in ("frequency", "interval", "unit", "alwaysInclude")
                        if k in item["recurrence"]} if item.get("recurrence") else None,
     }
 
@@ -120,6 +120,8 @@ def _integration(item):
 
 def _safe_record(item):
     sk = item.get("SK", "")
+    if sk == "PREFERENCES#DAILY":
+        return {"type": "preferences", "id": "daily", "targetCount": item.get("targetCount", 3)}
     if sk.startswith("REMINDER#"):
         return _task(item)
     if sk.startswith("DAILY#"):

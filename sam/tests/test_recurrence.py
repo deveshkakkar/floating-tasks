@@ -44,3 +44,23 @@ class RecurrenceTests(unittest.TestCase):
             table.get_item.return_value = {"Item":old["Put"]["Item"]}
             self.assertEqual(first, recurrence.complete_handler(event,None))
             transaction.assert_called_once()
+
+    def test_completed_pin_advances_tomorrows_reservation_in_the_same_transaction(self):
+        from unittest.mock import patch
+        import json
+        row = {"PK": "USER#me", "SK": "REMINDER#one", "text": "Walk", "source": "AI",
+               "status": "ACTIVE", "modifiedAt": "old",
+               "recurrence": {"frequency": "daily", "interval": 1, "alwaysInclude": True}}
+        reserved = {"PK": "USER#me", "SK": "DAILY#" + recurrence._tomorrow(), "generatedAt": "original",
+                    "items": [{"externalId": "one", "pinned": True, "slot": 1}]}
+        event = {"requestContext": {"authorizer": {"jwt": {"claims": {"sub": "me"}}}},
+                 "body": json.dumps({"externalId": "one"})}
+        with patch.object(recurrence, "TABLE") as table, patch.object(recurrence, "archive_history_event"):
+            table.get_item.side_effect = [{"Item": row}, {"Item": reserved}]
+            response = recurrence.complete_handler(event, None)
+            self.assertEqual(response["statusCode"], 200)
+            future, done, following = table.meta.client.transact_write_items.call_args.kwargs["TransactItems"]
+            next_id = json.loads(response["body"])["nextOccurrence"]
+            self.assertEqual(future["Put"]["Item"]["items"][0]["externalId"], next_id)
+            self.assertTrue(following["Put"]["Item"]["recurrence"]["alwaysInclude"])
+            self.assertEqual(done["Put"]["Item"]["status"], "COMPLETED")

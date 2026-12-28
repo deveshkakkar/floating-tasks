@@ -144,6 +144,12 @@ def active_reminder_items(records):
         }
         if record.get("recurrence"):
             item["recurrence"] = record["recurrence"]
+            item["pinned"] = bool(record["recurrence"].get("alwaysInclude"))
+            if record.get("dueAt"):
+                try:
+                    item["eligibleToday"] = selection_date(datetime.fromisoformat(record["dueAt"].replace("Z", "+00:00"))) <= selection_date()
+                except (TypeError, ValueError, AttributeError):
+                    item["eligibleToday"] = True
         if record.get("source") is not None:
             item["source"] = record["source"]
         items.append(item)
@@ -187,6 +193,12 @@ def validate_rule(value):
         if value.get("unit") not in {"days", "weeks"}:
             raise ValueError("invalid unit")
         rule["unit"] = value["unit"]
+    if type(value.get("alwaysInclude", False)) is not bool:
+        raise ValueError("invalid pin")
+    if (frequency != "daily" or interval != 1) and value.get("alwaysInclude"):
+        raise ValueError("alwaysInclude requires a daily recurrence")
+    if frequency == "daily":
+        rule["alwaysInclude"] = bool(value.get("alwaysInclude", False))
     return rule
 
 
@@ -205,17 +217,72 @@ def _is_managed_cloud_record(record):
     return record.get("source") in MANAGED_CLOUD_SOURCES
 
 
-def _save_cloud_change(existing, updated):
+def _save_cloud_change(existing, updated, extra_writes=None):
     values = {":state": existing["status"], ":source": existing["source"]}
     guard = "attribute_not_exists(modifiedAt)"
     if "modifiedAt" in existing:
         guard = "modifiedAt = :previous"
         values[":previous"] = existing["modifiedAt"]
-    TABLE.put_item(
-        Item=updated, ConditionExpression="#status = :state AND #source = :source AND " + guard,
-        ExpressionAttributeNames={"#status": "status", "#source": "source"},
-        ExpressionAttributeValues=values,
-    )
+    put = dict(Item=updated, ConditionExpression="#status = :state AND #source = :source AND " + guard,
+               ExpressionAttributeNames={"#status": "status", "#source": "source"},
+               ExpressionAttributeValues=values)
+    if extra_writes:
+        TABLE.meta.client.transact_write_items(TransactItems=[
+            {"Put": {"TableName": TABLE.name, **put}}, *extra_writes])
+    else:
+        TABLE.put_item(**put)
+
+
+def _pinned(row):
+    return bool((row.get("recurrence") or {}).get("alwaysInclude"))
+
+
+def _day_write(current, updated):
+    return {"Put": {"TableName": TABLE.name, "Item": updated,
+                    "ConditionExpression": "generatedAt = :previous",
+                    "ExpressionAttributeValues": {":previous": current["generatedAt"]}}}
+
+
+def _tomorrow():
+    return (datetime.fromisoformat(selection_date()).date() + timedelta(days=1)).isoformat()
+
+
+def _reservation_writes(pk, *, changed=None, target=None):
+    """Include existing reservations in the same transaction as a pin/target change."""
+    writes = []
+    rows = _query_all_reminders(TABLE, pk, consistent=True)
+    if changed:
+        rows = [row for row in rows if row["SK"] != changed["SK"]] + [changed]
+        if sum(row.get("status") == "ACTIVE" and _pinned(row) for row in rows) > 10:
+            raise ValueError("pin limit")
+    for date in ([selection_date(), _tomorrow()] if changed else [_tomorrow()]):
+        current = TABLE.get_item(Key={"PK": pk, "SK": "DAILY#" + date}, ConsistentRead=True).get("Item")
+        if not current:
+            continue
+        count = int(target or current.get("targetCount", 3))
+        choices = daily_selection_items(pk[5:], date, rows, _query_recent_daily_selections(TABLE, pk, date), count)
+        if changed and date == selection_date():
+            # Preserve explicit choices and checked rows when adding a pin today.
+            identifier = changed["SK"].removeprefix("REMINDER#")
+            pins = [row for row in choices if row.get("pinned")]
+            pin_ids = {row["externalId"] for row in pins}
+            keep = []
+            for slot in _current_daily_items(current, TABLE, pk):
+                if slot["externalId"] in pin_ids:
+                    continue
+                if slot["externalId"] == identifier:
+                    slot.pop("pinned", None)
+                keep.append(slot)
+            ordered = pins + [s for s in keep if s.get("pinned")] + [s for s in keep if not s.get("pinned")]
+            required = sum(bool(slot.get("pinned")) for slot in ordered)
+            if required > 10:
+                raise ValueError("pin limit")
+            choices = ordered[:max(count, required, len(current["items"]))]
+            for index, slot in enumerate(choices, 1):
+                slot["slot"] = index
+        writes.append(_day_write(current, dict(current, items=choices, targetCount=count, generatedAt=now_iso())))
+    return writes
+
 
 
 def manage_handler(event, _context):
@@ -283,9 +350,13 @@ def manage_handler(event, _context):
         updated["status"] = "ACTIVE"
         updated.pop("archivedAt", None)
     try:
-        _save_cloud_change(existing, updated)
+        refresh = _pinned(existing) or _pinned(updated)
+        writes = _reservation_writes(key["PK"], changed=updated) if refresh else []
+        _save_cloud_change(existing, updated, writes)
+    except ValueError:
+        return response(409, {"error": "pin_limit"})
     except Exception as error:
-        if _is_conditional_write_conflict(error):
+        if _is_conditional_write_conflict(error) or getattr(error, "response", {}).get("Error", {}).get("Code") == "TransactionCanceledException":
             return response(409, {"error": "reminder_changed"})
         raise
     return response(200, {"ok": True, "action": action, "externalId": external_id, "status": updated["status"]})
@@ -297,7 +368,7 @@ def selection_date(now=None, time_zone=None):
     return current.astimezone(zone).date().isoformat()
 
 
-def daily_selection_items(user_id, date_key, reminders, recent_selections=()):
+def daily_selection_items(user_id, date_key, reminders, recent_selections=(), target_count=3):
     candidates = sorted(active_reminder_items(reminders), key=lambda item: item["externalId"])
     current_date = datetime.strptime(date_key, "%Y-%m-%d").date()
     last_seen = {}
@@ -316,6 +387,7 @@ def daily_selection_items(user_id, date_key, reminders, recent_selections=()):
     rng = random.Random(f"{user_id}:{date_key}:daily-selection-v2")
     recurring = {row["SK"].removeprefix("REMINDER#") for row in reminders if row.get("recurrence")}
     ranked = []
+    pinned = []
     for task in candidates:
         key = task["externalId"]
         due = None
@@ -340,9 +412,18 @@ def daily_selection_items(user_id, date_key, reminders, recent_selections=()):
             weight += 12 if due < date_key else 8
             reason = "Overdue" if due < date_key else "Due today"
         task["reason"] = reason
-        ranked.append((cooldown, rng.expovariate(weight), task))
+        entry = (cooldown, rng.expovariate(weight), task)
+        if task.get("pinned"):
+            pinned.append(entry)
+        else:
+            ranked.append(entry)
+    pinned.sort(key=lambda row: row[:2])
     ranked.sort(key=lambda row: row[:2])
-    candidates = [row[2] for row in ranked]
+    # Pinned daily tasks take slots first. If there are more pins than requested,
+    # expand the day up to the supported maximum so none are silently dropped.
+    target_count = min(max(int(target_count), 1), 10)
+    candidates = [row[2] for row in pinned + ranked]
+    target_count = min(10, max(target_count, len(pinned)))
     return [
         {
             "slot": index,
@@ -350,13 +431,14 @@ def daily_selection_items(user_id, date_key, reminders, recent_selections=()):
             "externalId": item["externalId"],
             "text": item["text"],
             "priority": item["priority"],
+            **({"pinned": True} if item.get("pinned") else {}),
             **({"source": item["source"]} if item.get("source") is not None else {}),
         }
-        for index, item in enumerate(candidates[:3], start=1)
+        for index, item in enumerate(candidates[:target_count], start=1)
     ]
 
 
-def daily_selection_item(user_id, date_key, generated_at, reminders, recent_selections=()):
+def daily_selection_item(user_id, date_key, generated_at, reminders, recent_selections=(), target_count=3):
     return {
         "PK": f"USER#{user_id}",
         "SK": f"DAILY#{date_key}",
@@ -365,7 +447,8 @@ def daily_selection_item(user_id, date_key, generated_at, reminders, recent_sele
         "selectionDate": date_key,
         "generatedAt": generated_at,
         "timeZone": os.environ.get("SELECTION_TIME_ZONE", DEFAULT_SELECTION_TIME_ZONE),
-        "items": daily_selection_items(user_id, date_key, reminders, recent_selections),
+        "targetCount": min(max(int(target_count), 1), 10),
+        "items": daily_selection_items(user_id, date_key, reminders, recent_selections, target_count),
         "expiresAt": epoch_seconds(generated_at) + DAILY_SELECTION_TTL_SECONDS,
     }
 
@@ -413,12 +496,16 @@ def ensure_daily_selection(user_id, date_key=None, generated_at=None, table=None
     if existing:
         return existing
 
+    recent = _query_recent_daily_selections(table, key["PK"], date_key)
+    preference = table.get_item(Key={"PK": key["PK"], "SK": "PREFERENCES#DAILY"}, ConsistentRead=True).get("Item") or {}
+    target_count = int(preference.get("targetCount", 3))
     item = daily_selection_item(
         user_id,
         date_key,
         generated_at,
         _query_all_reminders(table, key["PK"], consistent=delivery is not None),
-        _query_recent_daily_selections(table, key["PK"], date_key),
+        recent,
+        target_count,
     )
     if delivery is not None:
         # Do not reserve an empty morning before the owner has captured any tasks.
@@ -448,7 +535,10 @@ def edit_daily_handler(event, _context):
     try:
         body = parse_json_object(event)
         ids = body["ids"]
-        if not isinstance(ids, list) or not 1 <= len(ids) <= 3:
+        target_count = body.get("targetCount", 3)
+        if type(target_count) is not int or not 1 <= target_count <= 10:
+            raise ValueError()
+        if not isinstance(ids, list) or len(ids) > target_count or (not ids and "targetCount" not in body):
             raise ValueError()
         for identifier in ids:
             validate_identifier(identifier)
@@ -465,7 +555,16 @@ def edit_daily_handler(event, _context):
     current = TABLE.get_item(Key=key, ConsistentRead=True).get("Item")
     if not current:
         return response(409, {"error": "selection_missing"})
-    previous = [slot["externalId"] for slot in _current_daily_items(current, TABLE, pk)]
+    if "targetCount" not in body:
+        target_count = int(current.get("targetCount", 3))
+        if len(ids) > target_count:
+            return response(409, {"error": "selection_changed"})
+    visible = _current_daily_items(current, TABLE, pk)
+    previous = [slot["externalId"] for slot in visible]
+    if not ids and (previous or target_count == current.get("targetCount", 3)):
+        return response(400, {"error": "invalid_selection"})
+    if any(slot.get("pinned") and slot["externalId"] not in ids for slot in visible):
+        return response(409, {"error": "pinned_task_required"})
     if previous != body["previousIds"]:
         if previous == ids:
             return _daily_response(current, pk)
@@ -478,16 +577,24 @@ def edit_daily_handler(event, _context):
                             (identifier in previous and task.get("status") == "COMPLETED")):
             return response(409, {"error": "task_unavailable"})
         slot = {"slot": index, "externalId": identifier, "text": task["text"], "priority": task.get("priority", 0)}
+        if _pinned(task):
+            slot["pinned"] = True
         if task.get("source"):
             slot["source"] = task["source"]
         slots.append(slot)
     deferred = (set(current.get("deferredIds", [])) | set(previous)) - set(ids)
-    updated = dict(current, items=slots, generatedAt=now_iso(), deferredIds=sorted(deferred))
+    updated = dict(current, items=slots, targetCount=target_count, generatedAt=now_iso(), deferredIds=sorted(deferred))
     try:
-        TABLE.put_item(Item=updated, ConditionExpression="generatedAt = :previous",
-                       ExpressionAttributeValues={":previous": current["generatedAt"]})
+        if target_count == current.get("targetCount", 3):
+            TABLE.put_item(Item=updated, ConditionExpression="generatedAt = :previous",
+                           ExpressionAttributeValues={":previous": current["generatedAt"]})
+        else:
+            preferences = {"PK": pk, "SK": "PREFERENCES#DAILY", "targetCount": target_count}
+            TABLE.meta.client.transact_write_items(TransactItems=[
+                _day_write(current, updated), {"Put": {"TableName": TABLE.name, "Item": preferences}},
+                *_reservation_writes(pk, target=target_count)])
     except Exception as error:
-        if _is_conditional_write_conflict(error):
+        if _is_conditional_write_conflict(error) or getattr(error, "response", {}).get("Error", {}).get("Code") == "TransactionCanceledException":
             return response(409, {"error": "selection_changed"})
         raise
     return _daily_response(updated, pk)
@@ -509,6 +616,7 @@ def _daily_response(item, pk):
         "generatedAt": item["generatedAt"],
         "source": "server",
         "items": response_items,
+        "targetCount": max(item.get("targetCount", 3), sum(bool(s.get("pinned")) for s in response_items)),
     })
 
 
@@ -520,7 +628,7 @@ def _current_daily_items(selection, table, partition_key, *, for_agent=False):
     that state without replacing the day's task.
     """
     result = []
-    for item in selection.get("items", [])[:3]:
+    for item in selection.get("items", [])[:10]:
         merged = dict(item)
         result.append(merged)
         external_id = item.get("externalId")
@@ -539,6 +647,10 @@ def _current_daily_items(selection, table, partition_key, *, for_agent=False):
             # Archived or deleted cloud tasks must not remain in Today.
             result.pop()
             continue
+        if _pinned(current):
+            merged["pinned"] = True
+        else:
+            merged.pop("pinned", None)
         if for_agent:
             for field in ("modifiedAt", "dueAt", "status"):
                 if field in current:
@@ -832,7 +944,16 @@ def complete_handler(event, _context):
             following = dict(existing, SK=f"REMINDER#{next_id}", createdAt=completed_at,
                              modifiedAt=completed_at, dueAt=next_due(existing.get("dueAt"), existing["recurrence"], completed_at))
             following.pop("expiresAt", None)
+            future = []
+            if _pinned(existing):
+                tomorrow = _tomorrow()
+                reservation = TABLE.get_item(Key={"PK": key["PK"], "SK": "DAILY#" + tomorrow}, ConsistentRead=True).get("Item")
+                if reservation:
+                    items = [dict(row, externalId=next_id) if row["externalId"] == external_id else row
+                             for row in reservation["items"]]
+                    future.append(_day_write(reservation, dict(reservation, items=items, generatedAt=now_iso())))
             TABLE.meta.client.transact_write_items(TransactItems=[
+                *future,
                 {"Put": {"TableName": TABLE.name, "Item": completed,
                          "ConditionExpression": "#state = :active AND modifiedAt = :previous",
                          "ExpressionAttributeNames": {"#state": "status"},

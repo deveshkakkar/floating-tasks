@@ -48,7 +48,7 @@ Authenticated routes use the Cognito JWT subject to identify the user:
 | `POST /v1/reminders/sync` | Reconcile a full Apple Reminders snapshot, including explicit completions |
 | `GET /v1/reminders/active` | Read active tasks and the time of the last successful Reminders upload |
 | `GET /v1/reminders/daily` | Read or materialize the day's ordered selection |
-| `POST /v1/reminders/daily` | Replace today's ordered slots using the returned `date`, `previousIds` and one to three distinct `ids`. On 409, reload before editing. |
+| `POST /v1/reminders/daily` | Replace today's ordered slots using the returned `date`, `previousIds` and distinct `ids` within `targetCount` (1–10, default 3). The account preference persists independently of selection expiry. On 409, reload before editing. |
 | `GET /v1/reminders/archived` | Read archived reminders |
 | `POST /v1/reminders/complete` | Complete a supported task |
 | `POST /v1/reminders/restore` | Restore a supported archived reminder |
@@ -183,13 +183,17 @@ and become eligible at the next selection without touching Apple Reminders.
 
 ### Propose a daily selection
 
-An agent with **both** `tasks:read` and `suggestions:write` may propose three distinct existing active tasks. Use the date from the daily feed and a fresh `Idempotency-Key` on the existing `POST /v1/agent/suggestions` route. A read-only connection cannot propose or approve anything.
+An agent with **both** `tasks:read` and `suggestions:write` may propose up to the daily target of distinct existing active tasks. Include required pins. Use the date from the daily feed and a fresh `Idempotency-Key` on the existing `POST /v1/agent/suggestions` route. A read-only connection cannot propose or approve anything.
 
 ```json
 {"date":"2026-12-27","picks":[{"externalId":"a","reason":"Due today"},{"externalId":"b","reason":"Ready to collect"},{"externalId":"c","reason":"High priority"}]}
 ```
 
 The service looks up titles in the owner's partition. On approval, the phone submits the current ordered IDs as `previousIds`. The transaction checks the selection version, titles and active status. If another edit won the race, reload Today and dismiss or replace the stale proposal. A proposal expires from review at the next server day boundary.
+
+## Daily pins
+
+Use `POST /v1/reminders/manage` with the existing task ID and `{"action":"recurrence","externalId":"example","recurrence":{"frequency":"daily","interval":1,"alwaysInclude":true}}`. A daily pin consumes a slot before other candidates. Completion keeps today’s occurrence checked and links a reserved next-day slot to the next occurrence. Change the same rule to `alwaysInclude: false` to keep repeating without pinning.
 
 ## Owner data export
 

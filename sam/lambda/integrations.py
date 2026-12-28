@@ -174,6 +174,7 @@ def agent_handler(event, _context):
         items = app._current_daily_items(selection, TABLE, pk, for_agent=True)
         for item in items:
             item.setdefault("status", "COMPLETED" if item.get("completed") else "ACTIVE")
-        return response(200, {"view": view, "date": date, "generatedAt": selection.get("generatedAt"),
+        return response(200, {"view": view, "date": date, "targetCount": selection.get("targetCount", 3),
+                              "generatedAt": selection.get("generatedAt"),
                               "items": items, "nextCursor": None})
     return app.active_page(owner, query, TABLE, for_agent=True)

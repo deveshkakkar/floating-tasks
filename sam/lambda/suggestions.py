@@ -20,8 +20,8 @@ def _daily_proposal(owner, body):
     if set(body) != {"picks", "date"} or body["date"] != app.selection_date():
         raise ValueError("invalid day")
     picks = body["picks"]
-    if not isinstance(picks, list) or len(picks) != 3:
-        raise ValueError("choose three")
+    if not isinstance(picks, list) or not 1 <= len(picks) <= 10:
+        raise ValueError("invalid selection size")
     pk = f"USER#{owner}"
     seen = set()
     slots = []
@@ -142,8 +142,13 @@ def _decide(item, action, title, previous_ids=None):
             raise ValueError("expired proposal")
         key = {"PK": item["PK"], "SK": "DAILY#" + item["date"]}
         current = TABLE.get_item(Key=key, ConsistentRead=True).get("Item")
-        if not current or [s["externalId"] for s in app._current_daily_items(current, TABLE, item["PK"])] != previous_ids:
+        visible = app._current_daily_items(current, TABLE, item["PK"]) if current else []
+        if not current or [s["externalId"] for s in visible] != previous_ids:
             raise ValueError("today changed")
+        proposed = {pick["externalId"] for pick in item["picks"]}
+        pinned = {s["externalId"] for s in visible if s.get("pinned")}
+        if len(proposed) > max(current.get("targetCount", 3), len(pinned)) or not pinned.issubset(proposed):
+            raise ValueError("proposal conflicts with daily preferences")
         for pick in item["picks"]:
             writes.append({"ConditionCheck": {
                 "TableName": TABLE.name, "Key": {"PK": item["PK"], "SK": "REMINDER#" + pick["externalId"]},
