@@ -45,6 +45,12 @@ Open **Settings → Enable 8 AM reminder** to allow notifications independently 
 
 The phone schedules one dated alert with the selected titles and six more mornings of generic reminders. Opening the app or a successful background refresh renews the schedule. If the next selection is unavailable, the notification invites you to open Today. Changes made elsewhere after the last refresh cannot update an offline phone.
 
+### Find and export tasks
+
+In **All Tasks**, search by title or use **Filter and sort** to combine source, deadline and high priority. Sort by title, priority or deadline. **Reset** clears the search and filters. The app loads all active pages before showing results and retains the last complete list if a refresh fails.
+
+Choose **Settings → Export my data** and save the JSON file to a private location. This includes cloud tasks, stored selections, suggestions and integration details. See [export coverage](sam/README.md#owner-data-export) for exclusions.
+
 ### Daily rotation and repeating tasks
 
 Choose **All tasks → … → Edit** to set a deadline and priority for a cloud task. Automatic selections favor overdue, due-today, high-priority and recently deferred tasks. A deferral means removing a task in Edit Today. The picker counts it once per available selection day and normally avoids repeating the last two days. Deadlines can override that cooldown. Manual selections stay in place.

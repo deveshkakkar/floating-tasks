@@ -31,7 +31,7 @@ The Pi adapter accesses DynamoDB directly, so its runtime needs temporary AWS cr
 | Authentication | The app stores its session in Keychain. The widget can read a separate short-lived access token through the shared App Group Keychain while unlocked. The refresh token remains app-only. Pending widget actions contain task and session identifiers, never bearer tokens. The companion keeps access tokens in memory and refresh tokens in macOS Keychain or a restricted local file on Linux. |
 | Operational logs and messaging services | The template does not specify a CloudWatch log retention period. Review logs and provider retention settings for your deployment. Avoid logging task bodies, tokens, or webhook secrets. |
 
-There is no complete account deletion or export workflow. Signing out is not a request to delete cloud data or queued captures. Before using real personal data, decide how to delete records, archive versions, caches, and logs across all components.
+Settings → Export my data saves a plain JSON file that includes private task content, saved selection history, suggestions and integration metadata. The export excludes credentials, unsent drafts and historical S3 backups. A saved copy remains wherever the owner placed it. Permanent account deletion is not yet implemented. Signing out is not a request to delete cloud data or queued captures. Before using real personal data, decide how to delete records, archive versions, caches, and logs across all components.
 
 ## Deployment configuration
 
