@@ -13,6 +13,7 @@ enum TaskNotificationSchedulerError: LocalizedError, Equatable {
 
 protocol TaskNotificationScheduling {
     @MainActor func cancel()
+    @MainActor func isAuthorized() async -> Bool
     @MainActor func schedule(requestPermission: Bool, selection: (Date) async throws -> DailySelectionResponse) async throws
 }
 
@@ -26,6 +27,11 @@ final class LocalTaskNotificationScheduler: TaskNotificationScheduling {
     }
 
     private static let identifiers = [identifier] + (1...6).map { identifier + ".\($0)" }
+
+    @MainActor func isAuthorized() async -> Bool {
+        let status = await center.notificationSettings().authorizationStatus
+        return [.authorized, .provisional, .ephemeral].contains(status)
+    }
 
     @MainActor func cancel() {
         revision += 1
@@ -73,6 +79,7 @@ final class LocalTaskNotificationScheduler: TaskNotificationScheduling {
             guard current == revision, let date = Calendar.current.date(byAdding: .day, value: offset, to: morning) else { return }
             try await center.add(Self.request(for: date, selection: nil, offset: offset))
         }
+        guard current == revision else { return }
         let plan = try await selection(morning)
         guard current == revision, morning > Date(), !plan.items.isEmpty else { return }
         try await center.add(Self.request(for: morning, selection: plan))

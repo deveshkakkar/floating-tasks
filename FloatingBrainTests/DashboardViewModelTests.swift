@@ -40,6 +40,7 @@ private final class MockTaskNotificationScheduler: TaskNotificationScheduling {
     var requestedDate: Date?
     var selectedIDs: [String] = []
 
+    func isAuthorized() async -> Bool { true }
     func cancel() { scheduledTaskCount = 0 }
     func schedule(requestPermission: Bool, selection: (Date) async throws -> DailySelectionResponse) async throws {
         if requestPermission { permissionRequests += 1 }
@@ -606,6 +607,30 @@ final class CloudDashboardTests: XCTestCase {
         await vm.refreshSuggestions()
         vm.signOut()
         XCTAssertTrue(vm.suggestions.isEmpty)
+    }
+
+    func testDisablingAlertCancelsItAndSurvivesRelaunchAndRefresh() async {
+        let clock = MockTaskNotificationScheduler()
+        let defaults = UserDefaults(suiteName: suite)!
+        func make() -> DashboardViewModel {
+            DashboardViewModel(state: SyncState(authentication: .signedIn), reminderService: apple,
+                taskNotificationScheduler: clock, syncService: cloud, authenticationSession: account,
+                widgetStore: store, foregroundSyncDefaults: defaults)
+        }
+        let vm = make()
+        await vm.refreshReminderPreference()
+        XCTAssertTrue(vm.reminderEnabled)
+        vm.setReminderEnabled(false)
+        XCTAssertEqual(clock.scheduledTaskCount, 0)
+        let next = make()
+        await next.scheduleMorning()
+        XCTAssertFalse(next.reminderEnabled)
+        XCTAssertEqual(clock.scheduledTaskCount, 0)
+        next.setReminderEnabled(true)
+        next.setReminderEnabled(false)
+        await Task.yield()
+        XCTAssertEqual(clock.permissionRequests, 0)
+        XCTAssertFalse(next.reminderEnabled)
     }
 
     func testCloudOnlyNotificationReservesTheDeliverySelectionWithoutReplacingToday() async {

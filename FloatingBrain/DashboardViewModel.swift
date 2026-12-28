@@ -34,6 +34,9 @@ final class DashboardViewModel: ObservableObject {
     @Published private(set) var isCheckingBackend = false
 
     private let reminderService: any ReminderAccessService
+    private static let reminderKey = "notifications.dailyEnabled"
+    @Published private(set) var reminderEnabled = false
+    private var reminderRevision = 0
     @Published private(set) var notificationStatus: String?
     private let taskNotificationScheduler: any TaskNotificationScheduling
     private let syncService: any ReminderSyncService
@@ -656,6 +659,7 @@ final class DashboardViewModel: ObservableObject {
         allTasksError = nil
         archivedTasks = []
         archivedTasksError = nil
+        reminderRevision += 1
         taskNotificationScheduler.cancel()
         notificationStatus = nil
     }
@@ -693,22 +697,49 @@ final class DashboardViewModel: ObservableObject {
         await scheduleMorning()
     }
 
+    func setReminderEnabled(_ enabled: Bool) {
+        reminderRevision += 1
+        reminderEnabled = enabled
+        notificationStatus = nil
+        foregroundSyncDefaults?.set(enabled, forKey: Self.reminderKey)
+        if enabled {
+            Task { await scheduleMorning(requestPermission: true) }
+        } else {
+            taskNotificationScheduler.cancel()
+        }
+    }
+
+    func refreshReminderPreference() async {
+        let revision = reminderRevision
+        // Earlier builds scheduled whenever iOS had granted notification access.
+        let allowed = await taskNotificationScheduler.isAuthorized()
+        guard revision == reminderRevision else { return }
+        reminderEnabled = allowed && (foregroundSyncDefaults?.object(forKey: Self.reminderKey) as? Bool ?? true)
+    }
+
     func scheduleMorning(requestPermission: Bool = false) async {
         guard state.authentication == .signedIn else { return }
+        if foregroundSyncDefaults?.object(forKey: Self.reminderKey) as? Bool == false {
+            reminderEnabled = false
+            taskNotificationScheduler.cancel()
+            return
+        }
         let current = session
+        let revision = reminderRevision
         do {
             try await taskNotificationScheduler.schedule(requestPermission: requestPermission) { date in
-                guard current == self.session else { throw CancellationError() }
+                guard current == self.session, revision == self.reminderRevision else { throw CancellationError() }
                 let body = try JSONEncoder().encode(["deliveryAt": date.ISO8601Format()])
                 let selection: DailySelectionResponse = try await self.ownerRequest("reminders/notification", body: body)
                 return selection
             }
-            if current == session {
-                notificationStatus = requestPermission ? "8 AM reminder enabled." : nil
-            }
+            guard current == session, revision == reminderRevision else { return }
+            notificationStatus = nil
         } catch {
-            if current == session { notificationStatus = error.localizedDescription }
+            guard current == session, revision == reminderRevision else { return }
+            notificationStatus = error.localizedDescription
         }
+        await refreshReminderPreference()
     }
 
     private func applySelection(_ selection: DailySelectionResponse) {
