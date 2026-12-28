@@ -157,3 +157,19 @@ extension SyncModelsTests {
         XCTAssertEqual(store.pendingCompletions.first?.sessionID, session)
     }
 }
+
+extension SyncModelsTests {
+    func testCombinedTaskFiltersAndMissingValuesSortLast() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let a = SyncReminder(externalID: "a", text: "Café", completed: false, source: "AI", createdAt: nil,
+                             modifiedAt: nil, dueAt: now.addingTimeInterval(-60), priority: 1)
+        let b = SyncReminder(externalID: "b", text: "Apple", completed: false, source: "PHOTON", createdAt: nil,
+                             modifiedAt: nil, dueAt: nil, priority: 0)
+        XCTAssertEqual(TaskQuery(text: "cafe", deadline: .overdue, source: .agent, highPriority: true)
+            .results(in: [a, b], now: now), [a])
+        XCTAssertEqual(TaskQuery(order: .title).results(in: [a, b]), [b, a])
+        XCTAssertEqual(TaskQuery(order: .due).results(in: [b, a]), [a, b])
+        XCTAssertEqual(TaskQuery(order: .priority).results(in: [b, a]), [a, b])
+        XCTAssertEqual(TaskQuery(deadline: .none).results(in: [a, b]), [b])
+    }
+}

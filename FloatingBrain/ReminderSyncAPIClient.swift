@@ -228,43 +228,6 @@ struct ReminderSyncAPIClient: ReminderSyncService {
         }
     }
 
-    func fetchActiveReminders() async throws -> [SyncReminder] {
-        guard let tokens = try tokenStore.load() else {
-            throw ReminderSyncAPIError.missingAccessToken
-        }
-
-        var accessToken = tokens.accessToken
-        var didRefreshToken = false
-        var cursor: String?
-        var reminders: [SyncReminder] = []
-        while true {
-            let request = try ReminderSyncAPIRequestBuilder(baseURL: baseURL).buildActiveRequest(accessToken: accessToken, cursor: cursor)
-            let (data, response) = try await session.data(for: request)
-            guard let httpResponse = response as? HTTPURLResponse else {
-                throw ReminderSyncAPIError.invalidResponse
-            }
-
-            if httpResponse.statusCode == 401,
-               !didRefreshToken,
-               let refreshToken = tokens.refreshToken,
-               let refreshCoordinator {
-                let refreshedTokens = try await refreshCoordinator.refresh(using: refreshToken)
-                accessToken = refreshedTokens.accessToken
-                didRefreshToken = true
-                continue
-            }
-
-            guard (200...299).contains(httpResponse.statusCode) else {
-                throw ReminderSyncAPIError.serverError(statusCode: httpResponse.statusCode)
-            }
-
-            let page = try decodeReminderPage(data)
-            reminders.append(contentsOf: page.items)
-            guard let nextCursor = page.nextCursor else { return reminders }
-            cursor = nextCursor
-        }
-    }
-
     func fetchDailyReminders() async throws -> [SyncReminder] {
         try await fetchDailySelection().items.sorted { $0.slot < $1.slot }.map { $0.reminder }
     }

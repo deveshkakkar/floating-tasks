@@ -337,15 +337,24 @@ private struct Horizon: View {
 @MainActor
 private struct AllTasksView: View {
     @ObservedObject var viewModel: DashboardViewModel
+    @State private var query = TaskQuery()
     @State private var isShowingAddReminder = false
     @State private var editingTask: SyncReminder?
     @State private var repeatingTask: SyncReminder?
     @State private var deletingTask: SyncReminder?
 
     var body: some View {
+        let matches = query.results(in: viewModel.allTasks)
         List {
+            if query != TaskQuery() {
+                HStack {
+                    Text("\(matches.count) of \(viewModel.allTasks.count)").foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Reset") { query = TaskQuery() }
+                }
+            }
             CaptureFeedback(viewModel: viewModel)
-            ForEach(viewModel.allTasks) { task in
+            ForEach(matches) { task in
                 HStack(spacing: 12) {
                     Button {
                         Task { await viewModel.completeAllTask(task) }
@@ -392,20 +401,36 @@ private struct AllTasksView: View {
                     ProgressView()
                     Spacer()
                 }
-            } else if viewModel.allTasksCursor != nil {
-                Button("Load more") {
-                    Task { await viewModel.loadAllTasksPage() }
+            } else if matches.isEmpty && viewModel.allTasksError == nil {
+                if viewModel.allTasks.isEmpty {
+                    ContentUnavailableView("No active tasks", systemImage: "checklist")
+                } else {
+                    ContentUnavailableView("No matching tasks", systemImage: "magnifyingglass",
+                        description: Text("Change your search or reset the filters."))
                 }
-                .frame(maxWidth: .infinity)
             }
         }
-        .overlay {
-            if viewModel.allTasks.isEmpty && !viewModel.isLoadingAllTasks && viewModel.allTasksError == nil && viewModel.captureMessage == nil {
-                ContentUnavailableView("No active tasks", systemImage: "checklist")
-            }
-        }
+        .searchable(text: $query.text, prompt: "Search tasks")
+        .refreshable { await viewModel.loadAllTasks() }
         .navigationTitle("All Tasks")
         .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Picker("Sort by", selection: $query.order) {
+                        ForEach(TaskQuery.Order.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                    Picker("Deadline", selection: $query.deadline) {
+                        ForEach(TaskQuery.Deadline.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                    Picker("Source", selection: $query.source) {
+                        ForEach(TaskQuery.Source.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                    Toggle("High priority only", isOn: $query.highPriority)
+                    Button("Reset all") { query = TaskQuery() }
+                } label: {
+                    Label("Filter and sort", systemImage: "line.3.horizontal.decrease.circle")
+                }
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
                     viewModel.clearCaptureFeedback()
@@ -442,7 +467,7 @@ private struct AllTasksView: View {
             }
         }
         .task {
-            await viewModel.loadAllTasksPage(reset: true)
+            await viewModel.loadAllTasks()
         }
     }
 }

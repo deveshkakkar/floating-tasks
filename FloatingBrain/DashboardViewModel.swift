@@ -22,7 +22,6 @@ final class DashboardViewModel: ObservableObject {
     private var suggestionRevision = 0
     @Published private(set) var allTasks: [SyncReminder] = []
     @Published private(set) var isLoadingAllTasks = false
-    @Published private(set) var allTasksCursor: String?
     @Published private(set) var captureMessage: String?
     @Published private(set) var captureError: String?
     private var pendingSave: CapturedTask?
@@ -314,20 +313,17 @@ final class DashboardViewModel: ObservableObject {
         if current == session { backendDiagnostics = result }
     }
 
-    func loadAllTasksPage(reset: Bool = false) async {
+    func loadAllTasks() async {
         let current = session
         guard state.authentication == .signedIn, !isLoadingAllTasks else { return }
-        if !reset, allTasksCursor == nil, !allTasks.isEmpty { return }
 
         isLoadingAllTasks = true
         allTasksError = nil
         defer { isLoadingAllTasks = false }
         do {
-            let page = try await syncService.fetchActiveRemindersPage(limit: 25, cursor: reset ? nil : allTasksCursor)
+            let tasks = try await syncService.fetchActiveReminders()
             guard current == session else { return }
-            if reset { allTasks = page.items }
-            else { allTasks.append(contentsOf: page.items) }
-            allTasksCursor = page.nextCursor
+            allTasks = tasks
         } catch {
             guard current == session else { return }
             handleSessionError(error)
@@ -362,7 +358,7 @@ final class DashboardViewModel: ObservableObject {
             }
             guard current == session else { return }
             archivedTasks.removeAll { $0.id == task.id }
-            await loadAllTasksPage(reset: true)
+            await loadAllTasks()
             await refreshReminderStatus()
         } catch {
             guard current == session else { return }
@@ -377,7 +373,7 @@ final class DashboardViewModel: ObservableObject {
         guard !value.isEmpty else { return false }
         do {
             try await manageCloudTask(task.externalID, action: "edit", text: value, priority: priority, dueAt: dueAt)
-            await loadAllTasksPage(reset: true)
+            await loadAllTasks()
             await refreshReminderStatus()
             return true
         } catch {
@@ -390,7 +386,7 @@ final class DashboardViewModel: ObservableObject {
         guard task.canManage else { return }
         do {
             try await manageCloudTask(task.externalID, action: "archive")
-            await loadAllTasksPage(reset: true)
+            await loadAllTasks()
             await refreshReminderStatus()
         } catch { allTasksError = error.localizedDescription }
     }
@@ -399,7 +395,7 @@ final class DashboardViewModel: ObservableObject {
         guard task.canManage else { return }
         do {
             try await manageCloudTask(task.externalID, action: "delete")
-            await loadAllTasksPage(reset: true)
+            await loadAllTasks()
             await refreshReminderStatus()
         } catch { allTasksError = error.localizedDescription }
     }
@@ -439,7 +435,7 @@ final class DashboardViewModel: ObservableObject {
             let body = try JSONEncoder().encode(Change(externalId: task.id, recurrence: rule, stop: rule == nil))
             let result: TaskManagementResponse = try await ownerRequest("reminders/manage", body: body)
             guard result.ok else { throw ReminderSyncAPIError.invalidResponse }
-            await loadAllTasksPage(reset: true)
+            await loadAllTasks()
             return true
         } catch {
             allTasksError = error.localizedDescription
@@ -484,7 +480,7 @@ final class DashboardViewModel: ObservableObject {
 
     func reloadAfterCapture() async {
         let current = session
-        await loadAllTasksPage(reset: true)
+        await loadAllTasks()
         guard current == session else { return }
         captureMessage = allTasksError == nil ? "Saved to All Tasks." : "Saved. Couldn’t refresh the list."
     }
@@ -642,7 +638,6 @@ final class DashboardViewModel: ObservableObject {
         state.completedReminderCount = 0
         backendDiagnostics = .notChecked
         allTasks = []
-        allTasksCursor = nil
         allTasksError = nil
         archivedTasks = []
         archivedTasksError = nil

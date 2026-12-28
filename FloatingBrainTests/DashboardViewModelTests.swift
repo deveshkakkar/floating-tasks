@@ -292,11 +292,11 @@ private final class ForegroundSyncSpy: ReminderSyncService, OwnerAPI {
     }
 
     var active: [SyncReminder] = []
-    func fetchActiveReminders() async throws -> [SyncReminder] { active }
+    var pages: [ReminderPage] = []
     func fetchActiveRemindersPage(limit: Int, cursor: String?) async throws -> ReminderPage {
         reads += 1
         if failRead { throw URLError(.notConnectedToInternet) }
-        return ReminderPage(items: [], nextCursor: nil)
+        return pages.isEmpty ? ReminderPage(items: active, nextCursor: nil) : pages.removeFirst()
     }
     func fetchArchivedReminders() async throws -> [ArchivedReminder] { [] }
     func checkBackend() async -> BackendDiagnostics { .notChecked }
@@ -467,6 +467,20 @@ final class CloudDashboardTests: XCTestCase {
         XCTAssertEqual(cloud.reads, 2)
         XCTAssertEqual(cloud.saves.count, 2)
         XCTAssertEqual(vm.captureMessage, "Saved to All Tasks.")
+    }
+
+    func testSearchCrossesEmptyPagesAndKeepsLastResultOnFailure() async {
+        let vm = model()
+        let tasks = selection().items.map(\.reminder)
+        cloud.pages = [ReminderPage(items: [tasks[0]], nextCursor: "a"),
+                       ReminderPage(items: [], nextCursor: "b"),
+                       ReminderPage(items: [tasks[1]], nextCursor: nil)]
+        await vm.loadAllTasks()
+        XCTAssertEqual(TaskQuery(text: "LOCAL").results(in: vm.allTasks).map(\.id), ["two"])
+        cloud.pages = [ReminderPage(items: [], nextCursor: "a"), ReminderPage(items: [], nextCursor: "a")]
+        await vm.loadAllTasks()
+        XCTAssertNotNil(vm.allTasksError)
+        XCTAssertEqual(vm.allTasks, tasks)
     }
 
     func testEditingTodayPreviewsBeforeSavingAndUpdatesWidgetInOrder() async throws {

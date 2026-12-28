@@ -2,7 +2,6 @@ import Foundation
 
 protocol ReminderSyncService {
     func sync(reminders: [SyncReminder], listName: String) async -> SyncResult
-    func fetchActiveReminders() async throws -> [SyncReminder]
     func fetchDailySelection() async throws -> DailySelectionResponse
     func checkBackend() async -> BackendDiagnostics
     func fetchActiveRemindersPage(limit: Int, cursor: String?) async throws -> ReminderPage
@@ -20,10 +19,6 @@ struct ReminderPage: Equatable {
 struct UnconfiguredReminderSyncService: ReminderSyncService {
     func sync(reminders: [SyncReminder], listName: String) async -> SyncResult {
         .failed(message: "Sync is not configured yet.")
-    }
-
-    func fetchActiveReminders() async throws -> [SyncReminder] {
-        throw ReminderSyncAPIError.missingAccessToken
     }
 
     func fetchDailySelection() async throws -> DailySelectionResponse {
@@ -59,5 +54,21 @@ struct UnconfiguredReminderSyncService: ReminderSyncService {
 
     func capture(tasks: [CapturedTask]) async throws {
         throw ReminderSyncAPIError.missingAccessToken
+    }
+}
+
+extension ReminderSyncService {
+    func fetchActiveReminders() async throws -> [SyncReminder] {
+        var items: [SyncReminder] = []
+        var seen = Set<String>()
+        var cursor: String?
+        repeat {
+            try Task.checkCancellation()
+            let page = try await fetchActiveRemindersPage(limit: 50, cursor: cursor)
+            items.append(contentsOf: page.items)
+            cursor = page.nextCursor
+            if let cursor, !seen.insert(cursor).inserted { throw ReminderSyncAPIError.invalidResponse }
+        } while cursor != nil
+        return items
     }
 }
