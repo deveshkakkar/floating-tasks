@@ -34,14 +34,14 @@ Use Xcode on macOS with an iOS 17 or newer SDK. Open `FloatingBrain.xcodeproj` a
 2. Copy `Config/Local.xcconfig.example` to `Config/Local.xcconfig`, which is ignored by Git.
 3. Set the API origin, Cognito authorization/token endpoints, and public app client ID from your stack outputs. Preserve the example's `https:/$()/` syntax: Xcode otherwise treats `//` as a comment. Do not append `/v1` to the API origin.
 4. For a device build, set your own `DEVELOPMENT_TEAM` and provision the app and both extensions. If changing identifiers, update the app, share extension, and widget bundle IDs; all three entitlements; and the App Group identifiers in `SharedCapture` and `SharedWidgetData` consistently.
-5. Sign in and use **Add task** to save a fictional task. Check **All tasks** for the result. Use **Edit Today** to choose up to three tasks in order, even if the day started empty. **Pick 3 for me** previews a random set of active tasks. Tap it again to reshuffle. Save updates Today, the widget and the dashboard. Cancel keeps your previous choices.
+5. Sign in and use **Add task** to save a fictional task. Check **All tasks** for the result. Use **Edit Today** to set a daily target from 1 to 10 (default 3). **Pick N for me** previews a random set of available tasks. Tap it again to reshuffle. Save updates Today, the widget and the dashboard. Cancel keeps your previous choices.
 6. To import Apple tasks, create a Reminders list named **Floating Brain**, add some sample tasks, and connect it in Settings. Review the sync behavior below before uploading.
 
 ### Managing tasks and morning reminders
 
 In **All tasks**, use the menu beside a cloud task to edit its title, archive it or confirm deletion. Restore archived tasks from the archive button. Apple tasks stay under Apple Reminders control. New cloud captures no longer expire automatically. Older deployments need the [retention migration](scripts/README.md#retain-existing-cloud-tasks).
 
-Open **Settings → Enable 8 AM reminder** to allow notifications independently of Apple Reminders access. The app asks the server for the selection that will be visible at the next 8 AM on the phone. This can reserve tomorrow’s list before midnight. Edit Today can still change it once the day starts.
+Use **Settings → 8 AM reminder** to turn alerts on or off independently of Apple Reminders access. Turning it off cancels pending alerts on that phone and stays off across refreshes and launches. The app asks the server for the selection that will be visible at the next 8 AM on the phone. This can reserve tomorrow’s list before midnight. Edit Today can still change it once the day starts.
 
 The phone schedules one dated alert with the selected titles and six more mornings of generic reminders. Opening the app or a successful background refresh renews the schedule. If the next selection is unavailable, the notification invites you to open Today. Changes made elsewhere after the last refresh cannot update an offline phone.
 
@@ -55,7 +55,7 @@ Choose **Settings → Export my data** and save the JSON file to a private locat
 
 Choose **All tasks → … → Edit** to set a deadline and priority for a cloud task. Automatic selections favor overdue, due-today, high-priority and recently deferred tasks. A deferral means removing a task in Edit Today. The picker counts it once per available selection day and normally avoids repeating the last two days. Deadlines can override that cooldown. Manual selections stay in place.
 
-Use **Repeat…** for daily, weekly or custom day/week intervals. Completing an occurrence leaves it checked and creates the next one with a different ID. The server uses its configured selection timezone and skips missed intervals. Choose **Never** on the new occurrence to stop repeating.
+Use **All Tasks → … → Repeat… → Daily → Always include in Today** to pin a daily task. Pins count toward the target, stay checked for the rest of the day after completion and survive reshuffling. Lowering the target preserves pins and trims the last unpinned choices first. The widget previews up to three tasks and shows how many more are in Today. Completing an occurrence leaves it checked and creates the next one with a different ID. The server uses its configured selection timezone and skips missed intervals. Choose **Never** on the new occurrence to stop repeating.
 
 Tap a widget row to complete a cloud task. A clock means the update is pending. Tap again to retry or open the app to sync. Apple reminders require the app to process the action.
 
@@ -63,7 +63,7 @@ Tap a widget row to complete a cloud task. A clock means the update is pending. 
 
 Open **Settings → Integrations** to create a named, expiring connection. Choose **Read tasks** for a dashboard or **Submit suggestions** for an agent. Save the token when it appears. You can revoke an individual connection without signing out. The [API guide](sam/README.md#connect-a-dashboard) covers the server-side setup.
 
-When suggestions are waiting, select **Review suggestions** below the daily list. Edit and accept a title to add it to All Tasks, or dismiss it. A connection with both permissions can also propose an ordered set of three existing tasks with reasons. Only approving that proposal replaces Today. The app does not send task data to an AI provider on its own. Only connect services you trust.
+When suggestions are waiting, select **Review suggestions** below the daily list. Edit and accept a title to add it to All Tasks, or dismiss it. A connection with both permissions can also propose an ordered set of existing tasks within the daily target with reasons. Only approving that proposal replaces Today. The app does not send task data to an AI provider on its own. Only connect services you trust.
 
 The native OAuth callback is `floatingbrain://oauth/callback`. Build settings are embedded in the app; they must never contain passwords, client secrets, or access tokens. Background refresh is scheduled by iOS and is not a guaranteed delivery mechanism.
 

@@ -229,6 +229,7 @@ struct ContentView: View {
                         Image(systemName: task.completed ? "checkmark.circle.fill" : "circle")
                             .font(.title).foregroundStyle(task.completed ? FloatingBrainPalette.success : FloatingBrainPalette.inkSecondary)
                         VStack(alignment: .leading, spacing: 4) {
+                            if task.pinned { Label("Daily", systemImage: "pin.fill").font(.caption) }
                             Text(task.text).font(.title3).strikethrough(task.completed)
                                 .foregroundStyle(task.completed ? FloatingBrainPalette.inkSecondary : FloatingBrainPalette.ink)
                             if let reason = task.reason, !task.completed, reason != "Daily rotation" {
@@ -264,7 +265,7 @@ struct ContentView: View {
         CaptureFeedback(viewModel: viewModel)
         if viewModel.dailyTasks.isEmpty {
             if viewModel.isLoadingReminders { ProgressView("Loading tasks…") }
-            else if viewModel.snapshot != nil { Text("Choose up to three tasks with Edit Today, or let the app pick for you.") }
+            else if viewModel.snapshot != nil { Text("Use Edit Today to choose your tasks or let the app pick for you.") }
         }
     }
 
@@ -836,7 +837,7 @@ private struct SuggestionEditor: View {
                     }
                 }
                 Text("This replaces today’s selection. Your other tasks stay in All Tasks.").font(.footnote)
-                Button("Use these three today") { decide(title: suggestion.title) }
+                Button("Use this selection today") { decide(title: suggestion.title) }
                     .buttonStyle(.borderedProminent)
             } else {
                 TextField("Task title", text: $text, axis: .vertical)
@@ -888,35 +889,54 @@ private struct TodayEditor: View {
                     }
                 }
                 if let current = draft {
+                    Section {
+                        Stepper("Daily target: \(current.target)", value: Binding(
+                            get: { current.target }, set: { draft?.resize($0) }
+                        ), in: current.minimum...TodayDraft.maximum)
+                        if current.pickCount > 0 && current.target > current.pinnedIDs.count {
+                            Button { draft?.shuffle() } label: {
+                                Label("Pick \(current.pickCount) for me", systemImage: "shuffle")
+                            }
+                        }
+                    } footer: {
+                        if current.pinnedIDs.isEmpty {
+                            Text("Save to use this target each day. You can choose fewer tasks for today.")
+                        } else {
+                            Text("Pinned tasks count toward your daily target and stay when you shuffle. Change them in All Tasks → Repeat.")
+                        }
+                    }
                     if current.options.isEmpty {
                         ContentUnavailableView("No active tasks", systemImage: "checklist",
                             description: Text("Add a task first, then come back to choose it."))
                     } else {
-                        Section {
-                            Button { draft?.shuffle() } label: {
-                                Label("Pick \(min(3, current.activeIDs.count)) for me", systemImage: "shuffle")
-                            }
-                            .disabled(current.activeIDs.isEmpty)
-                        } footer: {
-                            Text("Choose up to three in the order you want. Shuffle picks active tasks. Nothing changes until you save.")
-                        }
-                        Section("\(current.selected.count) of 3 selected") {
+                        Section("\(current.selected.count) of \(current.target) selected") {
                             ForEach(current.options) { task in
                                 let slot = current.selected.firstIndex(of: task.id)
-                                Button { draft?.toggle(task.id) } label: {
+                                if task.pinned {
                                     HStack(spacing: 12) {
-                                        Image(systemName: slot.map { "\($0 + 1).circle.fill" } ?? "circle")
-                                            .font(.title2)
+                                        Image(systemName: "pin.fill").foregroundStyle(FloatingBrainPalette.brandPrimary)
                                         Text(task.text).strikethrough(task.completed)
-                                            .foregroundStyle(.primary)
-                                            .multilineTextAlignment(.leading)
                                         Spacer()
+                                        Text("Daily").font(.caption).foregroundStyle(.secondary)
                                     }
                                     .frame(minHeight: 44)
+                                    .accessibilityElement(children: .combine)
+                                    .accessibilityValue("Pinned every day")
+                                } else {
+                                    Button { draft?.toggle(task.id) } label: {
+                                        HStack(spacing: 12) {
+                                            Image(systemName: slot.map { "\($0 + 1).circle.fill" } ?? "circle")
+                                                .font(.title2)
+                                            Text(task.text).strikethrough(task.completed)
+                                                .multilineTextAlignment(.leading)
+                                            Spacer()
+                                        }
+                                        .frame(minHeight: 44)
+                                    }
+                                    .disabled(slot == nil && current.selected.count >= current.target)
+                                    .accessibilityLabel(task.completed ? "Completed \(task.text)" : task.text)
+                                    .accessibilityValue(slot.map { "Selected, position \($0 + 1)" } ?? "Not selected")
                                 }
-                                .disabled(slot == nil && current.selected.count == 3)
-                                .accessibilityLabel(task.completed ? "Completed \(task.text)" : task.text)
-                                .accessibilityValue(slot.map { "Selected, position \($0 + 1)" } ?? "Not selected")
                             }
                         }
                     }
@@ -950,7 +970,7 @@ private struct TodayEditor: View {
                             }
                         }
                     }
-                    .disabled(draft?.selected.isEmpty != false || saving || conflict)
+                    .disabled(draft?.canSave != true || saving || conflict)
                 }
             }
             .interactiveDismissDisabled(saving)
@@ -976,6 +996,7 @@ private struct RepeatTaskView: View {
     let task: SyncReminder
     @ObservedObject var viewModel: DashboardViewModel
     @Environment(\.dismiss) private var dismiss
+    @State private var alwaysInclude: Bool
     @State private var frequency: String
     @State private var interval: Int
     @State private var unit: String
@@ -985,6 +1006,7 @@ private struct RepeatTaskView: View {
     init(task: SyncReminder, viewModel: DashboardViewModel) {
         self.task = task
         self.viewModel = viewModel
+        _alwaysInclude = State(initialValue: task.recurrence?.alwaysInclude == true)
         _frequency = State(initialValue: task.recurrence?.frequency ?? "none")
         _interval = State(initialValue: task.recurrence?.interval ?? 1)
         _unit = State(initialValue: task.recurrence?.unit ?? "days")
@@ -1000,6 +1022,9 @@ private struct RepeatTaskView: View {
                         Text("Daily").tag("daily")
                         Text("Weekly").tag("weekly")
                         Text("Custom").tag("custom")
+                    }
+                    if frequency == "daily" {
+                        Toggle("Always include in Today", isOn: $alwaysInclude)
                     }
                     if frequency == "custom" {
                         Stepper("Every \(interval)", value: $interval, in: 1...365)
@@ -1022,7 +1047,8 @@ private struct RepeatTaskView: View {
                     Button("Save") {
                         let custom = frequency == "custom"
                         let rule = frequency == "none" ? nil : RecurrenceRule(frequency: frequency,
-                            interval: custom ? interval : 1, unit: custom ? unit : nil)
+                            interval: custom ? interval : 1, unit: custom ? unit : nil,
+                            alwaysInclude: frequency == "daily" ? alwaysInclude : nil)
                         busy = true
                         Task {
                             if await viewModel.setRecurrence(task, rule: rule) { dismiss() }

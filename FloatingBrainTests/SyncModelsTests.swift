@@ -173,3 +173,46 @@ extension SyncModelsTests {
         XCTAssertEqual(TaskQuery(deadline: .none).results(in: [a, b]), [b])
     }
 }
+
+extension SyncModelsTests {
+    func testFlexiblePicksKeepPinsAndSkipFutureOccurrences() {
+        let snapshot = DailySnapshot(sessionID: UUID(), selectionDate: "2026-12-28", updatedAt: Date(),
+            tasks: [DailyTask(id: "done", text: "Finished", completed: true, pinned: true)], targetCount: 5)
+        var active = (1...8).map {
+            SyncReminder(externalID: String($0), text: "Example", completed: false, createdAt: nil, modifiedAt: nil, dueAt: nil, priority: 0)
+        }
+        active[0].recurrence = RecurrenceRule(frequency: "daily", interval: 1, unit: nil, alwaysInclude: true)
+        active[1].recurrence = active[0].recurrence
+        active[1].eligibleToday = false
+        var draft = TodayDraft(snapshot: snapshot, active: active)
+        XCTAssertEqual(draft.target, 5)
+        for _ in 0..<12 {
+            draft.shuffle()
+            XCTAssertEqual(Set(draft.selected).count, 5)
+            XCTAssertEqual(Array(draft.selected.prefix(2)), ["done", "1"])
+            XCTAssertFalse(draft.selected.contains("2"))
+        }
+        draft.toggle("1")
+        draft.resize(1)
+        XCTAssertEqual(draft.target, 2)
+        XCTAssertEqual(draft.selected, ["done", "1"])
+        draft.resize(10)
+        draft.shuffle()
+        XCTAssertEqual(draft.selected.count, 8)
+        XCTAssertEqual(snapshot.tasks.count, 1)
+    }
+
+    func testSmallAndLargeTargetAndLegacyDefault() {
+        let empty = DailySnapshot(sessionID: UUID(), selectionDate: "2026-12-28", updatedAt: Date(), tasks: [])
+        let active = (1...15).map {
+            SyncReminder(externalID: String($0), text: "Example", completed: false, createdAt: nil, modifiedAt: nil, dueAt: nil, priority: 0)
+        }
+        var draft = TodayDraft(snapshot: empty, active: active)
+        XCTAssertEqual(draft.target, 3)
+        for size in [1, 2, 4, 7, 10] {
+            draft.resize(size)
+            draft.shuffle()
+            XCTAssertEqual(Set(draft.selected).count, size)
+        }
+    }
+}

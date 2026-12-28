@@ -497,6 +497,7 @@ final class CloudDashboardTests: XCTestCase {
         cloud.ownerHandler = { path, body in
             XCTAssertEqual(path, "reminders/daily")
             let request = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(body)) as? [String: Any])
+            XCTAssertEqual(request["targetCount"] as? Int, 3)
             XCTAssertEqual(request["ids"] as? [String], ["two"])
             XCTAssertEqual(request["previousIds"] as? [String], ["one", "two"])
             return Data(#"{"date":"2026-12-24","generatedAt":"2026-12-24T10:00:00Z","items":[{"slot":1,"externalId":"two","text":"Local","priority":0}]}"#.utf8)
@@ -551,6 +552,7 @@ final class CloudDashboardTests: XCTestCase {
 
     func testRepeatRuleRoundTripsAndCanBeStopped() async throws {
         let vm = model()
+        cloud.daily = { [day = selection()] in day }
         let json = Data(#"{"externalId":"one","text":"Task","completed":false,"priority":0,"source":"AI","recurrence":{"frequency":"custom","unit":"weeks","interval":2}}"#.utf8)
         let task = try JSONDecoder().decode(SyncReminder.self, from: json)
         let rule = try XCTUnwrap(task.recurrence)
@@ -564,6 +566,7 @@ final class CloudDashboardTests: XCTestCase {
         let saved = await vm.setRecurrence(task, rule: rule)
         let stopped = await vm.setRecurrence(task, rule: nil)
         XCTAssertTrue(saved && stopped)
+        XCTAssertEqual(vm.dailyTasks.map(\.id), ["one", "two"])
         XCTAssertEqual((bodies.first?["recurrence"] as? [String: Any])?["unit"] as? String, "weeks")
         XCTAssertEqual(bodies.last?["stop"] as? Bool, true)
     }

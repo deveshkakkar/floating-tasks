@@ -49,13 +49,15 @@ struct DailyTask: Codable, Equatable, Identifiable {
     let priority: Int
     let source: String?
     let reason: String?
+    let pinned: Bool
     var completed: Bool = false
 
     enum CodingKeys: String, CodingKey {
-        case id, text, priority, completed, source, reason
+        case id, text, priority, completed, source, reason, pinned
     }
 
-    init(id: String, text: String, priority: Int = 0, completed: Bool = false, source: String? = nil, reason: String? = nil) {
+    init(id: String, text: String, priority: Int = 0, completed: Bool = false, source: String? = nil, reason: String? = nil, pinned: Bool = false) {
+        self.pinned = pinned
         self.reason = reason
         self.source = source
         self.id = id
@@ -66,6 +68,7 @@ struct DailyTask: Codable, Equatable, Identifiable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        pinned = try container.decodeIfPresent(Bool.self, forKey: .pinned) ?? false
         reason = try container.decodeIfPresent(String.self, forKey: .reason)
         source = try container.decodeIfPresent(String.self, forKey: .source)
         id = try container.decode(String.self, forKey: .id)
@@ -84,6 +87,7 @@ struct DailySnapshot: Codable {
     var tasks: [DailyTask]
     // Only local completions that the server has not yet acknowledged survive a stale read.
     var pendingCompletions: Set<String>? = nil
+    var targetCount: Int? = nil
 }
 
 struct WidgetCompletionEvent: Codable, Equatable, Identifiable {

@@ -10,6 +10,7 @@ struct SyncReminder: Codable, Equatable, Identifiable {
     let dueAt: Date?
     let priority: Int
     var recurrence: RecurrenceRule? = nil
+    var eligibleToday: Bool? = nil
 
     var id: String { externalID }
     var canManage: Bool {
@@ -22,7 +23,7 @@ struct SyncReminder: Codable, Equatable, Identifiable {
         case completed, source
         case createdAt
         case modifiedAt
-        case dueAt, recurrence
+        case dueAt, recurrence, eligibleToday
         case priority
     }
 }
@@ -31,6 +32,7 @@ struct RecurrenceRule: Codable, Equatable {
     let frequency: String
     let interval: Int
     let unit: String?
+    var alwaysInclude: Bool? = nil
 }
 
 struct ArchivedReminder: Decodable, Equatable, Identifiable {
@@ -54,11 +56,13 @@ struct DailySelectionResponse: Decodable, Equatable {
     let date: String
     let generatedAt: Date
     let items: [DailySelectionItem]
+    var targetCount: Int? = nil
 }
 
 struct DailySelectionItem: Decodable, Equatable {
     let slot: Int
     var reason: String? = nil
+    var pinned: Bool? = nil
     let source: String?
     let completed: Bool?
     let externalID: String
@@ -66,7 +70,7 @@ struct DailySelectionItem: Decodable, Equatable {
     let priority: Int
 
     enum CodingKeys: String, CodingKey {
-        case slot, source, completed, reason
+        case slot, source, completed, reason, pinned
         case externalID = "externalId"
         case text
         case priority
@@ -198,9 +202,13 @@ struct TaskManagementResponse: Decodable {
 }
 
 struct TodayDraft {
+    static let maximum = 10
     let date: String
     let previousIds: [String]
     let options: [DailyTask]
+    let pinnedIDs: [String]
+    private let originalTarget: Int
+    private(set) var target: Int
     private(set) var selected: [String]
 
     init(snapshot: DailySnapshot, active: [SyncReminder]) {
@@ -208,26 +216,46 @@ struct TodayDraft {
         previousIds = snapshot.tasks.map(\.id)
         var seen = Set<String>()
         let checked = snapshot.tasks.filter(\.completed)
-        options = (checked + active.filter { !$0.completed }.map {
-            DailyTask(id: $0.id, text: $0.text, priority: $0.priority, source: $0.source)
-        }).filter { seen.insert($0.id).inserted }
-        selected = previousIds.filter { seen.contains($0) }
+        let available = active.filter { !$0.completed && $0.eligibleToday != false }.map {
+            DailyTask(id: $0.id, text: $0.text, priority: $0.priority, source: $0.source,
+                      pinned: $0.recurrence?.alwaysInclude == true)
+        }
+        options = (checked + available).filter { seen.insert($0.id).inserted }
+        let pins = options.filter(\.pinned).map(\.id)
+        pinnedIDs = pins
+        let limit = max(1, pins.count, min(Self.maximum, snapshot.targetCount ?? 3))
+        originalTarget = snapshot.targetCount ?? 3
+        target = limit
+        let others = previousIds.filter { seen.contains($0) && !pins.contains($0) }
+        selected = pins + others.prefix(limit - pins.count)
     }
 
-    var activeIDs: [String] { options.filter { !$0.completed }.map(\.id) }
+    var activeIDs: [String] { options.filter { !$0.completed && !$0.pinned }.map(\.id) }
+    var minimum: Int { max(1, pinnedIDs.count) }
+    var pickCount: Int { min(target, pinnedIDs.count + activeIDs.count) }
+    var canSave: Bool { !selected.isEmpty || (options.isEmpty && previousIds.isEmpty && target != originalTarget) }
+
+    mutating func resize(_ count: Int) {
+        target = max(minimum, min(count, Self.maximum))
+        selected = Array(selected.prefix(target))
+    }
 
     mutating func toggle(_ id: String) {
+        guard !pinnedIDs.contains(id) else { return }
         if selected.contains(id) {
             selected.removeAll { $0 == id }
-        } else if selected.count < 3 && options.contains(where: { $0.id == id }) {
+        } else if selected.count < target && options.contains(where: { $0.id == id }) {
             selected.append(id)
         }
     }
 
     mutating func shuffle() {
         let pool = activeIDs.shuffled()
-        var next = Array(pool.prefix(3))
-        if pool.count > 3 && Set(next) == Set(selected) { next[2] = pool[3] }
+        let spaces = target - pinnedIDs.count
+        var next = pinnedIDs + pool.prefix(spaces)
+        if spaces > 0 && pool.count > spaces && Set(next) == Set(selected) {
+            next[next.count - 1] = pool[spaces]
+        }
         selected = next
     }
 }

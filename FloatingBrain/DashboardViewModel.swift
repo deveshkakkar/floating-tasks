@@ -439,6 +439,7 @@ final class DashboardViewModel: ObservableObject {
             let result: TaskManagementResponse = try await ownerRequest("reminders/manage", body: body)
             guard result.ok else { throw ReminderSyncAPIError.invalidResponse }
             await loadAllTasks()
+            await refreshReminderStatus()
             return true
         } catch {
             allTasksError = error.localizedDescription
@@ -688,7 +689,7 @@ final class DashboardViewModel: ObservableObject {
 
     func saveToday(_ draft: TodayDraft) async throws {
         let body = try JSONSerialization.data(withJSONObject: [
-            "date": draft.date, "previousIds": draft.previousIds, "ids": draft.selected
+            "date": draft.date, "previousIds": draft.previousIds, "ids": draft.selected, "targetCount": draft.target
         ])
         let selection: DailySelectionResponse = try await ownerRequest("reminders/daily", body: body)
         fetchRevision += 1
@@ -752,10 +753,10 @@ final class DashboardViewModel: ObservableObject {
             if slot.completed == true { pending.remove(slot.externalID) }
             let completed = slot.completed ?? (sameDay && checked.contains(slot.externalID))
             return DailyTask(id: slot.externalID, text: slot.text, priority: slot.priority,
-                             completed: completed || pending.contains(slot.externalID), source: slot.source, reason: slot.reason)
+                             completed: completed || pending.contains(slot.externalID), source: slot.source, reason: slot.reason, pinned: slot.pinned == true)
         }
         publish(DailySnapshot(sessionID: sessionID, selectionDate: selection.date, updatedAt: Date(),
-                              tasks: tasks, pendingCompletions: pending))
+                              tasks: tasks, pendingCompletions: pending, targetCount: selection.targetCount))
     }
 
     private func publish(_ value: DailySnapshot?) {

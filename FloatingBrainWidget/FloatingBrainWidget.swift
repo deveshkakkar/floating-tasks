@@ -60,7 +60,10 @@ struct FloatingBrainWidgetView: View {
                     .font(.caption)
                     .foregroundStyle(FloatingBrainPalette.inkSecondary)
             } else {
-                ForEach(entry.tasks) { task in
+                if entry.tasks.count > 3 {
+                    Text("+\(entry.tasks.count - 3) more in Today").font(.caption2)
+                }
+                ForEach(entry.tasks.prefix(3)) { task in
                     let queued = entry.pending.contains(task.id)
                     Button(intent: CompleteWidgetTaskIntent(taskID: task.id, sessionID: entry.sessionID ?? UUID(), source: task.source)) {
                         HStack(alignment: .top, spacing: 7) {
@@ -91,7 +94,7 @@ struct FloatingBrainWidget: Widget {
             FloatingBrainWidgetView(entry: entry)
         }
         .configurationDisplayName("Floating Brain")
-        .description("Keep your next three tasks visible.")
+        .description("See your first tasks and how many more are in Today.")
         .supportedFamilies([.systemSmall, .systemMedium])
     }
 }

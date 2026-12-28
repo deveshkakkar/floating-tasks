@@ -45,7 +45,7 @@ final class LocalTaskNotificationScheduler: TaskNotificationScheduling {
     static func request(for date: Date, selection: DailySelectionResponse?, offset: Int = 0,
                         calendar: Calendar = .current) -> UNNotificationRequest {
         let content = UNMutableNotificationContent()
-        let tasks = (selection?.items ?? []).sorted { $0.slot < $1.slot }.prefix(3)
+        let tasks = (selection?.items ?? []).sorted { $0.slot < $1.slot }
         content.title = "Floating Brain"
         content.body = tasks.isEmpty ? "Open Today to choose your tasks." : tasks.map {
             "\($0.completed == true ? "✓" : "\($0.slot).") \($0.text)"
