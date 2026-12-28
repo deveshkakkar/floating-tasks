@@ -283,6 +283,26 @@ Resources:
             Path: /photon/webhook
             Method: POST
 
+  AccountExportFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: lambda/
+      Handler: account_export.export_handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:Query
+              Resource: !GetAtt FloatingBrainTable.Arn
+      Events:
+        AccountExport:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FloatingBrainHttpApi
+            Path: /account/export
+            Method: GET
+            Auth:
+              Authorizer: CognitoAuthorizer
 
   IntegrationFunction:
     Type: AWS::Serverless::Function
