@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 @MainActor
 struct ContentView: View {
@@ -125,6 +126,9 @@ struct ContentView: View {
                 }
                 NavigationLink { IntegrationsView(viewModel: viewModel) } label: {
                     Label("Integrations", systemImage: "key")
+                }
+                NavigationLink { ExportTasksView(viewModel: viewModel) } label: {
+                    Label("Export my data", systemImage: "square.and.arrow.up")
                 }
                 NavigationLink { DebugInfoView(viewModel: viewModel) } label: {
                     Label("Diagnostics", systemImage: "stethoscope")
@@ -1028,6 +1032,80 @@ private struct RepeatTaskView: View {
             }
             .disabled(busy)
             .interactiveDismissDisabled(busy)
+        }
+    }
+}
+
+private struct ExportDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.json] }
+    let data: Data
+
+    init(data: Data) { self.data = data }
+
+    init(configuration: ReadConfiguration) throws {
+        guard let data = configuration.file.regularFileContents else { throw CocoaError(.fileReadCorruptFile) }
+        self.data = data
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
+    }
+}
+
+@MainActor
+private struct ExportTasksView: View {
+    @ObservedObject var viewModel: DashboardViewModel
+    @State private var document: ExportDocument?
+    @State private var showingPicker = false
+    @State private var preparing = false
+    @State private var message: String?
+
+    var body: some View {
+        Form {
+            Section("Included in the JSON file") {
+                Text("Cloud tasks, including completed and archived items, saved daily selections, suggestions and integration details.")
+                Text("Excludes passwords, tokens, local drafts and historical backups.")
+            }
+            Section {
+                if preparing {
+                    ProgressView("Preparing export…")
+                    Button("Cancel", role: .cancel) { preparing = false }
+                } else {
+                    Button("Save JSON file…") {
+                        message = nil
+                        preparing = true
+                    }
+                    .disabled(showingPicker)
+                }
+                if let message { Text(message) }
+            } footer: {
+                Text("The file contains private task text. Choose a location you trust.")
+            }
+        }
+        .navigationTitle("Export my data")
+        .task(id: preparing) {
+            guard preparing else { return }
+            do {
+                let data = try await viewModel.exportCloudData()
+                try Task.checkCancellation()
+                document = ExportDocument(data: data)
+                showingPicker = true
+            } catch {
+                guard !Task.isCancelled else { return }
+                message = "Couldn’t prepare the export. Check your connection and try again."
+            }
+            preparing = false
+        }
+        .fileExporter(isPresented: $showingPicker, document: document, contentType: .json,
+                      defaultFilename: "Floating Brain") { result in
+            document = nil
+            switch result {
+            case .success: message = "Export saved."
+            case .failure: message = "Couldn’t save the file. Try a different location."
+            }
+        }
+        .onChange(of: showingPicker) { _, showing in
+            if !showing { document = nil }
         }
     }
 }

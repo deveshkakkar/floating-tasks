@@ -477,8 +477,23 @@ protocol OwnerAPI {
 
 extension ReminderSyncAPIClient: OwnerAPI {
     func ownerRequest<Result: Decodable>(_ path: String, body: Data? = nil) async throws -> Result {
+        let data = try await ownerData(path, body: body)
+        return try JSONDecoder.reminderResponse().decode(Result.self, from: data)
+    }
+
+    func exportData(sessionID: UUID) async throws -> Data {
+        try await AccountExport.collect { cursor in
+            try await ownerData("account/export", cursor: cursor, expectedSession: sessionID)
+        }
+    }
+
+    private func ownerData(_ path: String, body: Data? = nil, cursor: String? = nil,
+                           expectedSession: UUID? = nil) async throws -> Data {
         guard let tokens = try tokenStore.load() else { throw ReminderSyncAPIError.missingAccessToken }
-        var request = URLRequest(url: baseURL.appendingPathComponent("v1/" + path))
+        if let expectedSession, tokens.sessionID != expectedSession { throw CancellationError() }
+        var url = baseURL.appendingPathComponent("v1/" + path)
+        if let cursor { url.append(queryItems: [URLQueryItem(name: "cursor", value: cursor)]) }
+        var request = URLRequest(url: url)
         request.cachePolicy = .reloadIgnoringLocalCacheData
         if let body {
             request.httpMethod = "POST"
@@ -497,8 +512,34 @@ extension ReminderSyncAPIClient: OwnerAPI {
             guard (200...299).contains(http.statusCode) else {
                 throw ReminderSyncAPIError.serverError(statusCode: http.statusCode)
             }
-            return try JSONDecoder.reminderResponse().decode(Result.self, from: data)
+            return data
         }
         throw ReminderSyncAPIError.invalidResponse
+    }
+}
+
+enum AccountExport {
+    static func collect(page: (String?) async throws -> Data) async throws -> Data {
+        var records: [[String: Any]] = []
+        var cursor: String?
+        var seen = Set<String>()
+        repeat {
+            try Task.checkCancellation()
+            let data = try await page(cursor)
+            guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let items = object["items"] as? [[String: Any]],
+                  object["nextCursor"] is NSNull || object["nextCursor"] is String else {
+                throw ReminderSyncAPIError.invalidResponse
+            }
+            records.append(contentsOf: items)
+            cursor = object["nextCursor"] as? String
+            if let cursor, cursor.isEmpty || !seen.insert(cursor).inserted {
+                throw ReminderSyncAPIError.invalidResponse
+            }
+        } while cursor != nil
+        try Task.checkCancellation()
+        return try JSONSerialization.data(withJSONObject: [
+            "schemaVersion": 1, "exportedAt": Date().ISO8601Format(), "items": records
+        ], options: [.prettyPrinted, .sortedKeys])
     }
 }

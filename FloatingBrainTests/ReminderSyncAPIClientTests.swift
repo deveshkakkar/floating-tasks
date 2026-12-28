@@ -233,3 +233,25 @@ final class SnapshotRetryTests: XCTestCase {
         func clear() throws { XCTFail() }
     }
 }
+
+final class AccountExportTests: XCTestCase {
+    func testCollectsPagesWithoutWritingCursorsIntoExport() async throws {
+        let data = try await AccountExport.collect { cursor in
+            if cursor == nil { return Data(#"{"items":[],"nextCursor":"private-cursor"}"#.utf8) }
+            XCTAssertEqual(cursor, "private-cursor")
+            return Data(#"{"items":[{"type":"task","title":"Café","priority":1}],"nextCursor":null}"#.utf8)
+        }
+        let file = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual((file["items"] as? [[String: Any]])?.first?["title"] as? String, "Café")
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("private-cursor"))
+    }
+
+    func testRepeatedCursorFailsInsteadOfReturningPartialData() async throws {
+        do {
+            _ = try await AccountExport.collect { _ in Data(#"{"items":[],"nextCursor":"loop"}"#.utf8) }
+            XCTFail("Expected repeated cursor to fail")
+        } catch {
+            XCTAssertEqual(error as? ReminderSyncAPIError, .invalidResponse)
+        }
+    }
+}

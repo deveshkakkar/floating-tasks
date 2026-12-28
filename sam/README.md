@@ -190,3 +190,9 @@ An agent with **both** `tasks:read` and `suggestions:write` may propose three di
 ```
 
 The service looks up titles in the owner's partition. On approval, the phone submits the current ordered IDs as `previousIds`. The transaction checks the selection version, titles and active status. If another edit won the race, reload Today and dismiss or replace the stale proposal. A proposal expires from review at the next server day boundary.
+
+## Owner data export
+
+`GET /v1/account/export` requires the signed-in owner's Cognito access token. Integration tokens cannot use it. Follow the URL-encoded `nextCursor` as `cursor` until null, including across pages with no visible records. A cursor cannot be used for another account. Each page is read consistently, but changes during export may appear between pages.
+
+The JSON contains current cloud task records, saved daily selections, suggestions and integration metadata. Credentials, sync internals, deletion markers, S3 history and unsent on-device captures are excluded. The file contains private text. Store it privately. Exporting has no effect on the account or its retention settings.

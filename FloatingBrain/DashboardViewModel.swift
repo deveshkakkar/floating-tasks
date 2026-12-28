@@ -554,6 +554,21 @@ final class DashboardViewModel: ObservableObject {
         }
     }
 
+    func exportCloudData() async throws -> Data {
+        guard state.authentication == .signedIn, let client = syncService as? ReminderSyncAPIClient else {
+            throw ReminderSyncAPIError.missingAccessToken
+        }
+        let current = session
+        do {
+            let data = try await client.exportData(sessionID: sessionID)
+            guard current == session else { throw CancellationError() }
+            return data
+        } catch {
+            if current == session { handleSessionError(error) }
+            throw error
+        }
+    }
+
     func refreshSuggestions() async {
         guard state.authentication == .signedIn else { return }
         suggestionRevision += 1
