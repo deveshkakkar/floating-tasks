@@ -202,6 +202,29 @@ struct SuggestionDecision: Decodable {
     let status: String
 }
 
+struct CompletedTask: Decodable, Identifiable {
+    let externalId: String
+    let text: String?
+    let source: String?
+    let completedAt: Date?
+    let canUndo: Bool
+    var id: String { externalId }
+    var sourceName: String {
+        switch source {
+        case "APPLE_REMINDERS": return "Apple Reminders"
+        case "SHARE_EXTENSION": return "Captured"
+        case "PHOTON": return "Messages"
+        case "AI": return "AI"
+        default: return "Unknown source"
+        }
+    }
+}
+
+struct CompletedTaskPage: Decodable {
+    let items: [CompletedTask]
+    let nextCursor: String?
+}
+
 struct TaskManagementResponse: Decodable {
     let ok: Bool
 }

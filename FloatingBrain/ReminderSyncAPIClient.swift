@@ -472,12 +472,12 @@ struct Revocation: Decodable {
 }
 
 protocol OwnerAPI {
-    func ownerRequest<Result: Decodable>(_ path: String, body: Data?) async throws -> Result
+    func ownerRequest<Result: Decodable>(_ path: String, body: Data?, cursor: String?) async throws -> Result
 }
 
 extension ReminderSyncAPIClient: OwnerAPI {
-    func ownerRequest<Result: Decodable>(_ path: String, body: Data? = nil) async throws -> Result {
-        let data = try await ownerData(path, body: body)
+    func ownerRequest<Result: Decodable>(_ path: String, body: Data? = nil, cursor: String? = nil) async throws -> Result {
+        let data = try await ownerData(path, body: body, cursor: cursor)
         return try JSONDecoder.reminderResponse().decode(Result.self, from: data)
     }
 

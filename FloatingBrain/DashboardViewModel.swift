@@ -27,6 +27,10 @@ final class DashboardViewModel: ObservableObject {
     private var pendingSave: CapturedTask?
     private var saving = false
     @Published private(set) var allTasksError: String?
+    @Published private(set) var completedTasks: [CompletedTask] = []
+    @Published private(set) var historyError: String?
+    @Published private(set) var loadingHistory = false
+    @Published private(set) var undoingID: String?
     @Published private(set) var archivedTasks: [ArchivedReminder] = []
     @Published private(set) var archivedTasksError: String?
     @Published private(set) var isLoadingArchivedTasks = false
@@ -340,6 +344,54 @@ final class DashboardViewModel: ObservableObject {
         }
     }
 
+    func loadHistory() async {
+        guard !loadingHistory, undoingID == nil, state.authentication == .signedIn else { return }
+        let current = session
+        loadingHistory = true
+        historyError = nil
+        defer { if current == session { loadingHistory = false } }
+        do {
+            var cursor: String?
+            var seen = Set<String>()
+            var rows: [String: CompletedTask] = [:]
+            repeat {
+                try Task.checkCancellation()
+                let page: CompletedTaskPage = try await ownerRequest("reminders/completed", cursor: cursor)
+                for row in page.items { rows[row.id] = row }
+                cursor = page.nextCursor
+                if let cursor, !seen.insert(cursor).inserted { throw ReminderSyncAPIError.invalidResponse }
+            } while cursor != nil
+            completedTasks = rows.values.sorted {
+                if $0.completedAt == $1.completedAt { return $0.id < $1.id }
+                return ($0.completedAt ?? .distantPast) > ($1.completedAt ?? .distantPast)
+            }
+        } catch {
+            if current == session && !Task.isCancelled { historyError = error.localizedDescription }
+        }
+    }
+
+    func undoCompletion(_ task: CompletedTask) async {
+        guard task.canUndo, !loadingHistory, undoingID == nil,
+              completedTasks.contains(where: { $0.id == task.id && $0.canUndo }) else { return }
+        let current = session
+        undoingID = task.id
+        historyError = nil
+        defer { if current == session { undoingID = nil } }
+        do {
+            try await manageCloudTask(task.id, action: "undo")
+            completedTasks.removeAll { $0.id == task.id }
+            if var cached = snapshot, let index = cached.tasks.firstIndex(where: { $0.id == task.id }) {
+                cached.pendingCompletions?.remove(task.id)
+                cached.tasks[index].completed = false
+                publish(cached)
+            }
+            await loadAllTasks()
+            if current == session { await refreshReminderStatus() }
+        } catch {
+            if current == session { historyError = "Couldn’t undo completion. Refresh history and try again. " + error.localizedDescription }
+        }
+    }
+
     func loadArchivedTasks() async {
         let current = session
         guard state.authentication == .signedIn, !isLoadingArchivedTasks else { return }
@@ -568,13 +620,13 @@ final class DashboardViewModel: ObservableObject {
         authenticationError = error.localizedDescription
     }
 
-    func ownerRequest<Result: Decodable>(_ path: String, body: Data? = nil) async throws -> Result {
+    func ownerRequest<Result: Decodable>(_ path: String, body: Data? = nil, cursor: String? = nil) async throws -> Result {
         guard state.authentication == .signedIn, let client = syncService as? any OwnerAPI else {
             throw ReminderSyncAPIError.missingAccessToken
         }
         let current = session
         do {
-            let result: Result = try await client.ownerRequest(path, body: body)
+            let result: Result = try await client.ownerRequest(path, body: body, cursor: cursor)
             guard current == session else { throw CancellationError() }
             return result
         } catch {
@@ -663,6 +715,10 @@ final class DashboardViewModel: ObservableObject {
     }
 
     private func clearAccountData() {
+        completedTasks = []
+        historyError = nil
+        loadingHistory = false
+        undoingID = nil
         widgetStore.pendingCompletions = []
         publish(nil)
         suggestionRevision += 1

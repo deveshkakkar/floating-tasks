@@ -356,6 +356,43 @@ private struct Horizon: View {
 }
 
 @MainActor
+private struct CompletedTasksView: View {
+    @ObservedObject var viewModel: DashboardViewModel
+
+    var body: some View {
+        List {
+            if let error = viewModel.historyError {
+                Text(error).foregroundStyle(FloatingBrainPalette.danger)
+                Button("Retry") { Task { await viewModel.loadHistory() } }
+            }
+            if viewModel.loadingHistory {
+                ProgressView("Loading history…")
+            } else if viewModel.completedTasks.isEmpty && viewModel.historyError == nil {
+                ContentUnavailableView("No completed tasks", systemImage: "checkmark.circle")
+            }
+            ForEach(viewModel.completedTasks) { task in
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(task.text ?? "Untitled task")
+                    Text(task.sourceName + " · " + (task.completedAt?.formatted(date: .abbreviated, time: .shortened) ?? "Time unavailable"))
+                        .font(.caption).foregroundStyle(.secondary)
+                    if task.canUndo {
+                        Button("Undo completion") { Task { await viewModel.undoCompletion(task) } }
+                            .buttonStyle(.borderless)
+                            .disabled(viewModel.loadingHistory || viewModel.undoingID != nil)
+                            .accessibilityLabel("Undo completion of \(task.text ?? "task")")
+                    } else if task.source == "APPLE_REMINDERS" {
+                        Text("Reopen in Apple Reminders.").font(.caption)
+                    }
+                }.padding(.vertical, 4)
+            }
+        }
+        .navigationTitle("Completed tasks")
+        .task { await viewModel.loadHistory() }
+        .refreshable { await viewModel.loadHistory() }
+    }
+}
+
+@MainActor
 private struct SnoozeTaskView: View {
     let task: SyncReminder
     @ObservedObject var viewModel: DashboardViewModel
@@ -519,12 +556,12 @@ private struct AllTasksView: View {
                 .accessibilityLabel("Add reminder")
             }
             ToolbarItem(placement: .topBarTrailing) {
-                NavigationLink {
-                    ArchivedTasksView(viewModel: viewModel)
+                Menu {
+                    NavigationLink("Completed tasks") { CompletedTasksView(viewModel: viewModel) }
+                    NavigationLink("Archived tasks") { ArchivedTasksView(viewModel: viewModel) }
                 } label: {
-                    Image(systemName: "archivebox")
+                    Label("Task history", systemImage: "clock.arrow.circlepath")
                 }
-                .accessibilityLabel("Archived tasks")
             }
         }
         .sheet(isPresented: $isShowingAddReminder) {

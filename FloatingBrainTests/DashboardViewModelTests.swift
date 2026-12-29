@@ -265,9 +265,11 @@ final class ForegroundSyncTests: XCTestCase {
 }
 
 private final class ForegroundSyncSpy: ReminderSyncService, OwnerAPI {
+    var cursors: [String?] = []
     var ownerHandler: ((String, Data?) throws -> Data)?
 
-    func ownerRequest<Result: Decodable>(_ path: String, body: Data?) async throws -> Result {
+    func ownerRequest<Result: Decodable>(_ path: String, body: Data?, cursor: String?) async throws -> Result {
+        cursors.append(cursor)
         let handler = try XCTUnwrap(ownerHandler)
         return try JSONDecoder.reminderResponse().decode(Result.self, from: handler(path, body))
     }
@@ -681,6 +683,41 @@ final class CloudDashboardTests: XCTestCase {
         XCTAssertFalse(apple.requestedAccess)
         vm.signOut()
         XCTAssertEqual(clock.scheduledTaskCount, 0)
+    }
+
+    func testHistoryPaginatesSortsAndOnlyUndoesEligibleRowsOnce() async throws {
+        let vm = model()
+        cloud.daily = { [day = selection()] in day }
+        var pages = [
+            #"{"items":[],"nextCursor":"second"}"#,
+            #"{"items":[{"externalId":"old","source":"APPLE_REMINDERS","canUndo":false}],"nextCursor":"last"}"#,
+            #"{"items":[{"externalId":"one","source":"AI","completedAt":"2026-12-26T15:00:00Z","canUndo":true}]}"#
+        ]
+        var writes = 0
+        cloud.ownerHandler = { path, body in
+            if path == "reminders/completed" { return Data(pages.removeFirst().utf8) }
+            XCTAssertEqual(path, "reminders/manage")
+            XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: XCTUnwrap(body)),
+                           ["action": "undo", "externalId": "one"])
+            writes += 1
+            return Data(#"{"ok":true}"#.utf8)
+        }
+        await vm.loadHistory()
+        XCTAssertEqual(cloud.cursors, [nil, "second", "last"])
+        XCTAssertEqual(vm.completedTasks.map(\.id), ["one", "old"])
+        let task = try XCTUnwrap(vm.completedTasks.first)
+        await vm.undoCompletion(try XCTUnwrap(vm.completedTasks.last))
+        await vm.undoCompletion(task)
+        await vm.undoCompletion(task)
+        XCTAssertEqual(writes, 1)
+        XCTAssertEqual(vm.completedTasks.map(\.id), ["old"])
+        cloud.ownerHandler = { _, _ in throw URLError(.notConnectedToInternet) }
+        await vm.loadHistory()
+        XCTAssertNotNil(vm.historyError)
+        XCTAssertEqual(vm.completedTasks.map(\.id), ["old"])
+        vm.signOut()
+        XCTAssertTrue(vm.completedTasks.isEmpty)
+        XCTAssertNil(vm.historyError)
     }
 
     func testSnoozeAndResumeUseAbsoluteTimesAndKeepTaskSearchable() async throws {
