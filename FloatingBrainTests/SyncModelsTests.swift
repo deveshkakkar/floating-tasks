@@ -2,6 +2,30 @@ import XCTest
 @testable import FloatingBrain
 
 final class SyncModelsTests: XCTestCase {
+    func testWeeklyReviewUsesLocalWeekAndCountsOccurrencesWithoutInventingDates() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.firstWeekday = 2
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+        let start = try Date.ISO8601FormatStyle().parse("2026-03-09T04:00:00Z")
+        let now = start.addingTimeInterval(7200)
+        func done(_ id: String, _ date: Date?) -> CompletedTask {
+            CompletedTask(externalId: id, text: "Repeat", source: "AI", completedAt: date, canUndo: false)
+        }
+        func open(_ id: String, _ date: Date?) -> SyncReminder {
+            SyncReminder(externalID: id, text: id, completed: false, createdAt: date, modifiedAt: nil, dueAt: nil, priority: 0)
+        }
+        let before = start.addingTimeInterval(-1)
+        let result = WeeklyReview(completed: [done("a", before), done("b", start), done("c", now), done("d", nil)],
+                                  active: [open("old", before), open("new", start), open("unknown", nil)],
+                                  now: now, calendar: calendar)
+        XCTAssertEqual(result.start, start)
+        XCTAssertEqual(result.completions, 2)
+        XCTAssertEqual(result.carryovers, 1)
+        XCTAssertEqual(result.missingDates, 2)
+        let empty = WeeklyReview(completed: [], active: [], now: now, calendar: calendar)
+        XCTAssertEqual(empty.completions + empty.carryovers + empty.missingDates, 0)
+    }
+
     func testPayloadUsesBackendFieldNamesAndISO8601Dates() throws {
         let request = ReminderSyncRequest(
             syncID: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!,

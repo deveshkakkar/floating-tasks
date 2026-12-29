@@ -361,9 +361,24 @@ private struct CompletedTasksView: View {
 
     var body: some View {
         List {
+            if !viewModel.loadingHistory && viewModel.historyError == nil {
+                let week = WeeklyReview(completed: viewModel.completedTasks, active: viewModel.allTasks)
+                Section("This week · since \(week.start.formatted(date: .abbreviated, time: .omitted))") {
+                    LabeledContent("Completed", value: String(week.completions))
+                    if viewModel.allTasksError != nil || viewModel.isLoadingAllTasks {
+                        Text("Carryover count unavailable. Pull down to refresh.").font(.caption)
+                    } else {
+                        LabeledContent("Still open from earlier weeks", value: String(week.carryovers))
+                    }
+                    if week.missingDates > 0 {
+                        Text("Excluded tasks with missing dates: \(week.missingDates)").font(.caption)
+                    }
+                    Text("Based on synced tasks. Repeated completions count separately.").font(.caption).foregroundStyle(.secondary)
+                }
+            }
             if let error = viewModel.historyError {
                 Text(error).foregroundStyle(FloatingBrainPalette.danger)
-                Button("Retry") { Task { await viewModel.loadHistory() } }
+                Button("Retry") { Task { await refresh() } }
             }
             if viewModel.loadingHistory {
                 ProgressView("Loading history…")
@@ -387,8 +402,13 @@ private struct CompletedTasksView: View {
             }
         }
         .navigationTitle("Completed tasks")
-        .task { await viewModel.loadHistory() }
-        .refreshable { await viewModel.loadHistory() }
+        .task { await refresh() }
+        .refreshable { await refresh() }
+    }
+
+    private func refresh() async {
+        await viewModel.loadHistory()
+        if !Task.isCancelled { await viewModel.loadAllTasks() }
     }
 }
 

@@ -220,6 +220,25 @@ struct CompletedTask: Decodable, Identifiable {
     }
 }
 
+struct WeeklyReview {
+    let start: Date
+    let completions: Int
+    let carryovers: Int
+    let missingDates: Int
+
+    init(completed: [CompletedTask], active: [SyncReminder], now: Date = Date(), calendar: Calendar = .current) {
+        let boundary = calendar.dateInterval(of: .weekOfYear, for: now)?.start ?? calendar.startOfDay(for: now)
+        start = boundary
+        completions = completed.filter { task in
+            guard let date = task.completedAt else { return false }
+            return date >= boundary && date <= now
+        }.count
+        let open = active.filter { !$0.completed }
+        carryovers = open.filter { ($0.createdAt ?? .distantFuture) < boundary }.count
+        missingDates = completed.filter { $0.completedAt == nil }.count + open.filter { $0.createdAt == nil }.count
+    }
+}
+
 struct CompletedTaskPage: Decodable {
     let items: [CompletedTask]
     let nextCursor: String?
