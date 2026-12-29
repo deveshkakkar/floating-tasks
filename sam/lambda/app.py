@@ -856,6 +856,12 @@ def capture_handler(event, _context):
                 raise ValueError("capture text is too long")
             item["text"].encode("utf-8")
             validate_timestamp(item.get("capturedAt"), required=True)
+            validate_timestamp(item.get("dueAt"))
+            priority = item.get("priority", 0)
+            if type(priority) is not int or not 0 <= priority <= 9:
+                raise ValueError("invalid priority")
+            if item.get("repeatFrequency") not in (None, "daily", "weekly"):
+                raise ValueError("invalid repeat frequency")
     except (ValueError, json.JSONDecodeError, UnicodeDecodeError):
         return response(400, {"error": "invalid_request"})
 
@@ -873,11 +879,14 @@ def capture_handler(event, _context):
             "status": "ACTIVE",
             "createdAt": item["capturedAt"],
             "modifiedAt": item["capturedAt"],
-            "dueAt": None,
-            "priority": Decimal("0"),
+            "dueAt": item.get("dueAt"),
+            "priority": Decimal(item.get("priority", 0)),
             "source": "SHARE_EXTENSION",
             "schemaVersion": 1,
         }
+        if item.get("repeatFrequency"):
+            record["recurrence"] = validate_rule({"frequency": item["repeatFrequency"]})
+            record["dueAt"] = record["dueAt"] or item["capturedAt"]
         try:
             TABLE.put_item(Item=record, ConditionExpression="attribute_not_exists(PK)")
         except Exception as error:

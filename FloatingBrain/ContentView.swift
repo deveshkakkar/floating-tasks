@@ -719,6 +719,7 @@ private struct CaptureFeedback: View {
 
 @MainActor
 private struct AddReminderView: View {
+    @State private var preview: CapturePreview?
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var viewModel: DashboardViewModel
     @State private var text = ""
@@ -731,6 +732,25 @@ private struct AddReminderView: View {
                     TextField("What needs doing?", text: $text, axis: .vertical)
                         .lineLimit(3...6)
                         .disabled(isSaving)
+                        .onChange(of: text) { _, _ in preview = nil }
+                }
+                if let details = preview {
+                    Section("Review before adding") {
+                        LabeledContent("Task", value: details.title)
+                        if let date = details.dueAt {
+                            DatePicker("Due", selection: Binding(get: { preview?.dueAt ?? date },
+                                                                 set: { preview?.dueAt = $0 }))
+                        }
+                        if let priority = details.priority {
+                            LabeledContent("Priority", value: priority == 1 ? "High" : "Low")
+                        }
+                        if let frequency = details.frequency {
+                            LabeledContent("Repeat", value: frequency == "daily" ? "Daily" : "Weekly")
+                        }
+                        Button("Use original text") { preview = nil }
+                    }.disabled(isSaving)
+                } else if let suggestion = CapturePreview.parse(text) {
+                    Button("Preview task details") { preview = suggestion }.disabled(isSaving)
                 }
 
                 if let error = viewModel.captureError {
@@ -740,18 +760,18 @@ private struct AddReminderView: View {
                 }
             }
             .interactiveDismissDisabled(isSaving)
-            .navigationTitle("New task")
+            .navigationTitle(preview == nil ? "New task" : "Review task")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }.disabled(isSaving)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Add") {
+                    Button(preview == nil ? "Add" : "Add with details") {
                         guard !isSaving else { return }
                         isSaving = true
                         Task {
-                            if await viewModel.addReminder(text: text) {
+                            if await viewModel.addReminder(text: text, preview: preview) {
                                 dismiss()
                                 await viewModel.reloadAfterCapture()
                             }

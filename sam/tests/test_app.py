@@ -507,6 +507,21 @@ class RequestValidationTests(unittest.TestCase):
                 payload = {"items": [valid, {**valid, "id": "c-d", "capturedAt": value}]}
                 self.assert_rejected_without_storage(self.event(self.routes[3], json.dumps(payload)))
 
+    def test_capture_metadata_validates_the_entire_batch_and_saves_atomically(self):
+        task = {"id": "a-b", "text": "Call", "capturedAt": "2026-08-01T00:00:00Z",
+                "dueAt": "2026-08-02T22:00:00Z", "priority": 1, "repeatFrequency": "weekly"}
+        for bad in ({"repeatFrequency": "monthly"}, {"priority": True}, {"priority": -1}, {"dueAt": "03/04"}):
+            batch = {"items": [task, {**task, "id": "other", **bad}]}
+            self.assert_rejected_without_storage(self.event(self.routes[3], json.dumps(batch)))
+        with patch.object(APP, "TABLE") as table:
+            result = APP.handler(self.event(self.routes[3], json.dumps({"items": [task]})), None)
+            self.assertEqual(result["statusCode"], 200)
+            item = table.put_item.call_args.kwargs["Item"]
+            self.assertEqual(item["dueAt"], task["dueAt"])
+            self.assertEqual(item["priority"], 1)
+            self.assertEqual(item["recurrence"], {"frequency": "weekly", "interval": 1})
+            table.put_item.assert_called_once()
+
     def test_valid_base64_capture_is_accepted(self):
         class Table:
             def put_item(self, Item, ConditionExpression):

@@ -455,6 +455,28 @@ final class CloudDashboardTests: XCTestCase {
         XCTAssertEqual(next.state.authentication, .signedOut)
     }
 
+    func testCaptureOnlyAppliesConfirmedDetailsAndKeepsLocalDates() async throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+        let now = try Date.ISO8601FormatStyle().parse("2026-03-08T03:00:00Z")
+        let text = "Call  Mom tomorrow every week high priority"
+        let details = try XCTUnwrap(CapturePreview.parse(text, now: now, calendar: calendar))
+        XCTAssertEqual(details.title, "Call  Mom")
+        XCTAssertEqual(details.dueAt?.ISO8601Format(), "2026-03-08T22:00:00Z")
+        XCTAssertNil(CapturePreview.parse("Call Mom 03/04"))
+        XCTAssertNil(CapturePreview.parse("Call Mom today tomorrow"))
+        XCTAssertNil(CapturePreview.parse("Call Mom every week every day"))
+        let vm = model()
+        _ = await vm.addReminder(text: text)
+        XCTAssertEqual(cloud.saves.first?.text, text)
+        XCTAssertNil(cloud.saves.first?.dueAt)
+        _ = await vm.addReminder(text: text, preview: details)
+        XCTAssertEqual(cloud.saves.last?.text, details.title)
+        XCTAssertEqual(cloud.saves.last?.priority, 1)
+        XCTAssertEqual(cloud.saves.last?.repeatFrequency, "weekly")
+        XCTAssertEqual(cloud.saves.last?.dueAt, details.dueAt)
+    }
+
     func testLostResponseReusesIDAndFailedReloadOnlyRetriesRead() async {
         let vm = model()
         cloud.failSave = true

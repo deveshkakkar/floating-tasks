@@ -530,8 +530,8 @@ final class DashboardViewModel: ObservableObject {
         await complete(id: task.id, source: task.source)
     }
 
-    func addReminder(text: String) async -> Bool {
-        let title = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    func addReminder(text: String, preview: CapturePreview? = nil) async -> Bool {
+        let title = (preview?.title ?? text).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty, state.authentication == .signedIn, !saving else { return false }
         let current = session
         saving = true
@@ -539,10 +539,15 @@ final class DashboardViewModel: ObservableObject {
         captureError = nil
         captureMessage = nil
         let capture: CapturedTask
-        if let pendingSave, pendingSave.text == title {
+        if let pendingSave, pendingSave.text == title, pendingSave.priority == preview?.priority,
+           pendingSave.dueAt == preview?.dueAt, pendingSave.repeatFrequency == preview?.frequency {
             capture = pendingSave
         } else {
-            capture = CapturedTask(text: title)
+            var draft = CapturedTask(text: title)
+            draft.priority = preview?.priority
+            draft.dueAt = preview?.dueAt
+            draft.repeatFrequency = preview?.frequency
+            capture = draft
             pendingSave = capture
         }
         do {

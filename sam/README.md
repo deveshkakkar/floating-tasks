@@ -210,3 +210,9 @@ Use `POST /v1/reminders/manage` with the existing task ID and `{"action":"recurr
 `GET /v1/account/export` requires the signed-in owner's Cognito access token. Integration tokens cannot use it. Follow the URL-encoded `nextCursor` as `cursor` until null, including across pages with no visible records. A cursor cannot be used for another account. Each page is read consistently, but changes during export may appear between pages.
 
 The JSON contains current cloud task records, saved daily selections, suggestions and integration metadata. Credentials, sync internals, deletion markers, S3 history and unsent on-device captures are excluded. The file contains private text. Store it privately. Exporting has no effect on the account or its retention settings.
+
+### Reviewed capture details
+
+The owner capture endpoint accepts optional `priority` (integer 0–9), `dueAt` (ISO 8601 with offset) and `repeatFrequency` (`daily` or `weekly`) on each item. The handler validates all items before writing and stores each task with its details in one conditional write. A repeat without a date starts at capture time.
+
+The iPhone offers an optional preview for trailing English phrases such as “Call Mom tomorrow every week high priority”. It recognizes today, tomorrow, every day, every week, high priority and low priority. The suggested time is 6 PM local and can be edited. Add without preview keeps the original text. Editing the text clears the preview. Ambiguous numeric dates stay in the title. No external model receives the draft.

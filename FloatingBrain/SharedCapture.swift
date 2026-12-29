@@ -4,6 +4,9 @@ struct CapturedTask: Codable, Equatable, Identifiable {
     let id: UUID
     let text: String
     let capturedAt: Date
+    var dueAt: Date?
+    var priority: Int?
+    var repeatFrequency: String?
 
     init(id: UUID = UUID(), text: String, capturedAt: Date = Date()) {
         self.id = id

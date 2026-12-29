@@ -33,6 +33,48 @@ struct SyncReminder: Codable, Equatable, Identifiable {
     }
 }
 
+struct CapturePreview: Equatable {
+    let title: String
+    var dueAt: Date?
+    let priority: Int?
+    let frequency: String?
+
+    // Only consume complete trailing phrases. Unrecognized text stays in the title.
+    static func parse(_ input: String, now: Date = Date(), calendar: Calendar = .current) -> Self? {
+        var words = input.split(whereSeparator: { $0.isWhitespace })
+        let original = words.count
+        var day: Int?
+        var priority: Int?
+        var frequency: String?
+        while words.count > 1 {
+            let pair = words.suffix(2).joined(separator: " ").lowercased()
+            let last = words.last?.lowercased()
+            if pair == "high priority" || pair == "low priority" {
+                guard priority == nil else { return nil }
+                priority = pair == "high priority" ? 1 : 9
+                words.removeLast(2)
+            } else if pair == "every day" || pair == "every week" {
+                guard frequency == nil else { return nil }
+                frequency = pair == "every day" ? "daily" : "weekly"
+                words.removeLast(2)
+            } else if last == "today" || last == "tomorrow" {
+                guard day == nil else { return nil }
+                day = last == "today" ? 0 : 1
+                words.removeLast()
+            } else { break }
+        }
+        guard words.count < original, let last = words.last else { return nil }
+        let title = String(input[..<last.endIndex]).trimmingCharacters(in: .whitespacesAndNewlines)
+        var dueAt: Date?
+        if let day {
+            guard let date = calendar.date(byAdding: .day, value: day, to: now) else { return nil }
+            dueAt = calendar.date(bySettingHour: 18, minute: 0, second: 0, of: date)
+            guard dueAt != nil else { return nil }
+        }
+        return Self(title: title, dueAt: dueAt, priority: priority, frequency: frequency)
+    }
+}
+
 struct RecurrenceRule: Codable, Equatable {
     let frequency: String
     let interval: Int
