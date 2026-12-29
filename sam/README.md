@@ -59,8 +59,8 @@ Agent dashboard access uses separate scoped bearer tokens. Create and revoke
 them from the signed-in owner routes `POST /v1/integrations` and
 `POST /v1/integrations/revoke`. The create response contains the token once.
 Store it only on a trusted dashboard server. Tokens are hashed in DynamoDB,
-expire automatically, record `lastUsedAt`, and can have `tasks:read` or
-`suggestions:write` scope. The read-only dashboard route is
+expire automatically and record `lastUsedAt`. Scopes are independent. Read and
+suggestion access never imply permission to edit or complete tasks. The read-only dashboard route is
 `GET /v1/agent/tasks?view=active|daily&limit=25&cursor=...`. It never creates a
 daily selection. A revoked, expired or malformed token is rejected by the API
 authorizer before the handler runs.
@@ -216,3 +216,21 @@ The JSON contains current cloud task records, saved daily selections, suggestion
 The owner capture endpoint accepts optional `priority` (integer 0–9), `dueAt` (ISO 8601 with offset) and `repeatFrequency` (`daily` or `weekly`) on each item. The handler validates all items before writing and stores each task with its details in one conditional write. A repeat without a date starts at capture time.
 
 The iPhone offers an optional preview for trailing English phrases such as “Call Mom tomorrow every week high priority”. It recognizes today, tomorrow, every day, every week, high priority and low priority. The suggested time is 6 PM local and can be edited. Add without preview keeps the original text. Editing the text clears the preview. Ambiguous numeric dates stay in the title. No external model receives the draft.
+
+### Opt-in agent changes
+
+In Settings → Integrations, enable only the permissions needed for a new token. Existing credentials retain their scopes. `tasks:edit` and `tasks:complete` are off by default and grant direct writes without suggestion review. Add `tasks:read` separately if the agent needs to look up identifiers and revisions.
+
+Send `POST /v1/agent/tasks` with the bearer token, JSON content type and a unique `Idempotency-Key` (1–128 printable ASCII characters excluding spaces). Use the exact `modifiedAt` returned by the task feed. Example request bodies follow.
+
+```json
+{"action":"edit","externalId":"capture:abc","modifiedAt":"2026-12-28T18:30:00Z","priority":1,"dueAt":null}
+```
+
+```json
+{"action":"complete","externalId":"capture:abc","modifiedAt":"2026-12-28T18:45:00.004123Z"}
+```
+
+Edit accepts one or more of `text`, `priority` and `dueAt`. Null clears a due date. Completion accepts no edit fields. Both operations require an active non-repeating cloud task. Apple tasks, deletion, archive, snooze, recurrence and owner changes are excluded.
+
+Success returns `ok` and the new `modifiedAt`. Retry an uncertain response with the identical body and key. A changed body using the same key, stale revision, unavailable task or rejected transaction returns 409. Refresh before considering a new change. The transaction checks the live integration, expiry and scope, and writes a redacted receipt with the task. Revocation blocks new authenticated requests. No token or task text is placed in the receipt.

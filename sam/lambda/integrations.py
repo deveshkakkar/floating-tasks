@@ -10,7 +10,7 @@ import app
 
 TABLE = app.TABLE
 MAX_NAME = 100
-SCOPES = {"tasks:read", "suggestions:write"}
+SCOPES = {"tasks:read", "suggestions:write", "tasks:edit", "tasks:complete"}
 
 
 def response(status, body):

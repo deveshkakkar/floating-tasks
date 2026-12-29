@@ -144,6 +144,9 @@ Resources:
     Properties:
       StageName: v1
       RouteSettings:
+        "POST /agent/tasks":
+          ThrottlingRateLimit: 1
+          ThrottlingBurstLimit: 3
         "POST /agent/suggestions":
           ThrottlingRateLimit: 1
           ThrottlingBurstLimit: 3
@@ -363,6 +366,29 @@ Resources:
             ApiId: !Ref FloatingBrainHttpApi
             Path: /agent/tasks
             Method: GET
+            Auth:
+              Authorizer: AgentAuthorizer
+
+  AgentMutationFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: lambda/
+      Handler: agent_mutations.handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:ConditionCheckItem
+                - dynamodb:PutItem
+              Resource: !GetAtt FloatingBrainTable.Arn
+      Events:
+        ChangeTask:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FloatingBrainHttpApi
+            Path: /agent/tasks
+            Method: POST
             Auth:
               Authorizer: AgentAuthorizer
 

@@ -845,6 +845,8 @@ private struct IntegrationsView: View {
     @State private var name = ""
     @State private var reads = true
     @State private var writes = false
+    @State private var edits = false
+    @State private var completes = false
     @State private var days = 30
     @State private var secret: String?
     @State private var error: String?
@@ -870,11 +872,17 @@ private struct IntegrationsView: View {
                     TextField("Name", text: $name)
                     Toggle("Read tasks", isOn: $reads)
                     Toggle("Submit suggestions", isOn: $writes)
+                    Toggle("Edit cloud tasks", isOn: $edits)
+                    Toggle("Complete cloud tasks", isOn: $completes)
+                    if edits || completes {
+                        Text("This agent can change non-repeating cloud tasks without asking you first. Apple reminders are excluded.")
+                            .font(.footnote)
+                    }
                     Picker("Expires in", selection: $days) {
                         ForEach([7, 30, 90, 180, 365], id: \.self) { Text("\($0) days").tag($0) }
                     }
                     Button("Create token") { perform { try await create() } }
-                        .disabled(busy || (!reads && !writes) || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || name.count > 100)
+                        .disabled(busy || (!reads && !writes && !edits && !completes) || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || name.count > 100)
                 }
             }
             if let error {
@@ -930,9 +938,15 @@ private struct IntegrationsView: View {
     }
 
     private func create() async throws {
-        let scopes = (reads ? ["tasks:read"] : []) + (writes ? ["suggestions:write"] : [])
+        var scopes: [String] = []
+        if reads { scopes.append("tasks:read") }
+        if writes { scopes.append("suggestions:write") }
+        if edits { scopes.append("tasks:edit") }
+        if completes { scopes.append("tasks:complete") }
         let body = try JSONSerialization.data(withJSONObject: ["name": name, "scopes": scopes, "expiresInDays": days])
         let credential: NewCredential = try await viewModel.ownerRequest("integrations", body: body)
+        edits = false
+        completes = false
         secret = credential.token
         name = ""
         try await reload()

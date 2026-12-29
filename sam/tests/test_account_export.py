@@ -45,6 +45,12 @@ class ExportTests(unittest.TestCase):
         self.assertNotIn("USER#owner", serialized)
         self.assertNotIn("SYNC#STATE", serialized)
 
+    def test_agent_activity_excludes_task_and_request_digests(self):
+        row = {"SK": "AGENT_CHANGE#secret", "integrationId": "desk", "action": "edit",
+               "createdAt": "now", "taskDigest": "secret", "digest": "secret"}
+        self.assertEqual(mod._safe_record(row), {"type": "agentChange", "integrationId": "desk",
+                                                "action": "edit", "createdAt": "now"})
+
     def test_cursor_is_owner_bound_and_paginates(self):
         key = {"PK": "USER#owner", "SK": "REMINDER#one"}
         self.table.query.side_effect = [

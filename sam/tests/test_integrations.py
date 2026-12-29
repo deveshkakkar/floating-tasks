@@ -62,6 +62,13 @@ class IntegrationTests(unittest.TestCase):
         token_event = {"version": "2.0", "routeArn": "arn", "identitySource": ["Bearer " + body["token"]]}
         self.assertFalse(mod.authorizer(token_event, None)["isAuthorized"])
 
+    def test_new_write_scopes_are_issued_independently(self):
+        for scope in ("tasks:edit", "tasks:complete"):
+            created = mod.integration_handler(cognito_event(body={"name": "Desk", "scopes": [scope]}), None)
+            token = json.loads(created["body"])["token"]
+            auth = mod.authorizer({"identitySource": ["Bearer " + token]}, None)
+            self.assertEqual(auth["context"]["scopes"], scope)
+
     def test_authorizer_scopes_owner_and_expiry(self):
         created = mod.integration_handler(cognito_event(body={"name": "Agent", "scopes": ["tasks:read"]}), None)
         token = json.loads(created["body"])["token"]
