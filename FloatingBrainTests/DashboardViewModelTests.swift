@@ -38,12 +38,15 @@ private final class MockTaskNotificationScheduler: TaskNotificationScheduling {
     private(set) var scheduledTaskCount: Int?
     var permissionRequests = 0
     var requestedDate: Date?
+    var requestedTimeMinutes: Int?
     var selectedIDs: [String] = []
 
     func isAuthorized() async -> Bool { true }
     func cancel() { scheduledTaskCount = 0 }
-    func schedule(requestPermission: Bool, selection: (Date) async throws -> DailySelectionResponse) async throws {
+    func schedule(requestPermission: Bool, timeMinutes: Int,
+                  selection: (Date) async throws -> DailySelectionResponse) async throws {
         if requestPermission { permissionRequests += 1 }
+        requestedTimeMinutes = timeMinutes
         if let requestedDate {
             selectedIDs = try await selection(requestedDate).items.map(\.externalID)
         }
@@ -634,6 +637,30 @@ final class CloudDashboardTests: XCTestCase {
         await Task.yield()
         XCTAssertEqual(clock.permissionRequests, 0)
         XCTAssertFalse(next.reminderEnabled)
+    }
+
+    func testReminderTimePersistsAndIsPassedToScheduler() async throws {
+        let clock = MockTaskNotificationScheduler()
+        clock.requestedDate = Date(timeIntervalSince1970: 1_800_000_000)
+        let defaults = UserDefaults(suiteName: suite)!
+        let vm = DashboardViewModel(state: SyncState(authentication: .signedIn), reminderService: apple,
+            taskNotificationScheduler: clock, syncService: cloud, authenticationSession: account,
+            widgetStore: store, foregroundSyncDefaults: defaults)
+        cloud.ownerHandler = { path, _ in
+            XCTAssertEqual(path, "reminders/notification")
+            return Data(#"{"date":"2027-01-15","generatedAt":"2027-01-14T10:00:00Z","items":[]}"#.utf8)
+        }
+        await vm.refreshReminderPreference()
+        vm.setReminderTime(9 * 60 + 30)
+        await vm.scheduleMorning()
+
+        XCTAssertEqual(vm.reminderTimeMinutes, 9 * 60 + 30)
+        XCTAssertEqual(defaults.object(forKey: "notifications.dailyTimeMinutes") as? Int, 9 * 60 + 30)
+        XCTAssertEqual(clock.requestedTimeMinutes, 9 * 60 + 30)
+        let relaunched = DashboardViewModel(state: SyncState(authentication: .signedIn), reminderService: apple,
+            taskNotificationScheduler: MockTaskNotificationScheduler(), syncService: cloud,
+            authenticationSession: account, widgetStore: store, foregroundSyncDefaults: defaults)
+        XCTAssertEqual(relaunched.reminderTimeMinutes, 9 * 60 + 30)
     }
 
     func testCloudOnlyNotificationReservesTheDeliverySelectionWithoutReplacingToday() async {

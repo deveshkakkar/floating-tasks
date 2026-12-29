@@ -111,9 +111,23 @@ struct ContentView: View {
                     get: { viewModel.reminderEnabled },
                     set: { viewModel.setReminderEnabled($0) }
                 )) {
-                    Label("8 AM reminder", systemImage: "bell")
+                    Label("Daily reminder", systemImage: "bell")
                 }
                 .task { await viewModel.refreshReminderPreference() }
+                DatePicker("Reminder time", selection: Binding(
+                    get: {
+                        let minutes = viewModel.reminderTimeMinutes
+                        return Calendar.current.date(bySettingHour: minutes / 60,
+                                                     minute: minutes % 60,
+                                                     second: 0,
+                                                     of: Date()) ?? Date()
+                    },
+                    set: { date in
+                        let parts = Calendar.current.dateComponents([.hour, .minute], from: date)
+                        viewModel.setReminderTime((parts.hour ?? 8) * 60 + (parts.minute ?? 0))
+                    }
+                ), displayedComponents: .hourAndMinute)
+                .disabled(!viewModel.reminderEnabled)
                 if let status = viewModel.notificationStatus {
                     Text(status).font(.footnote)
                 }

@@ -35,7 +35,10 @@ final class DashboardViewModel: ObservableObject {
 
     private let reminderService: any ReminderAccessService
     private static let reminderKey = "notifications.dailyEnabled"
+    private static let reminderTimeKey = "notifications.dailyTimeMinutes"
+    private static let defaultReminderTimeMinutes = 8 * 60
     @Published private(set) var reminderEnabled = false
+    @Published private(set) var reminderTimeMinutes = defaultReminderTimeMinutes
     private var reminderRevision = 0
     @Published private(set) var notificationStatus: String?
     private let taskNotificationScheduler: any TaskNotificationScheduling
@@ -82,6 +85,9 @@ final class DashboardViewModel: ObservableObject {
         self.authenticationSession = authenticationSession
         self.foregroundSyncDefaults = foregroundSyncDefaults
         self.debounceNanoseconds = debounceNanoseconds
+        if let savedMinutes = foregroundSyncDefaults?.object(forKey: Self.reminderTimeKey) as? Int {
+            reminderTimeMinutes = min(max(savedMinutes, 0), 23 * 60 + 59)
+        }
         foregroundSyncEnabled = state.authentication == .signedIn
             && foregroundSyncDefaults?.bool(forKey: Self.foregroundKey) == true
         restoreSnapshot()
@@ -729,6 +735,15 @@ final class DashboardViewModel: ObservableObject {
         }
     }
 
+    func setReminderTime(_ minutes: Int) {
+        reminderRevision += 1
+        reminderTimeMinutes = min(max(minutes, 0), 23 * 60 + 59)
+        foregroundSyncDefaults?.set(reminderTimeMinutes, forKey: Self.reminderTimeKey)
+        if reminderEnabled {
+            Task { await scheduleMorning() }
+        }
+    }
+
     func refreshReminderPreference() async {
         let revision = reminderRevision
         // Earlier builds scheduled whenever iOS had granted notification access.
@@ -747,7 +762,8 @@ final class DashboardViewModel: ObservableObject {
         let current = session
         let revision = reminderRevision
         do {
-            try await taskNotificationScheduler.schedule(requestPermission: requestPermission) { date in
+            try await taskNotificationScheduler.schedule(requestPermission: requestPermission,
+                                                          timeMinutes: reminderTimeMinutes) { date in
                 guard current == self.session, revision == self.reminderRevision else { throw CancellationError() }
                 let body = try JSONEncoder().encode(["deliveryAt": date.ISO8601Format()])
                 let selection: DailySelectionResponse = try await self.ownerRequest("reminders/notification", body: body)

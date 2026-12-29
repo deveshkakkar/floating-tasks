@@ -7,14 +7,15 @@ enum TaskNotificationSchedulerError: LocalizedError, Equatable {
     case permissionDenied
 
     var errorDescription: String? {
-        "Notifications permission is required for the 8:00 AM task reminder."
+        "Notifications permission is required for the morning task reminder."
     }
 }
 
 protocol TaskNotificationScheduling {
     @MainActor func cancel()
     @MainActor func isAuthorized() async -> Bool
-    @MainActor func schedule(requestPermission: Bool, selection: (Date) async throws -> DailySelectionResponse) async throws
+    @MainActor func schedule(requestPermission: Bool, timeMinutes: Int,
+                             selection: (Date) async throws -> DailySelectionResponse) async throws
 }
 
 final class LocalTaskNotificationScheduler: TaskNotificationScheduling {
@@ -38,8 +39,12 @@ final class LocalTaskNotificationScheduler: TaskNotificationScheduling {
         center.removePendingNotificationRequests(withIdentifiers: Self.identifiers)
     }
 
-    static func nextMorning(after now: Date, calendar: Calendar = .current) -> Date? {
-        calendar.nextDate(after: now, matching: DateComponents(hour: 8, minute: 0, second: 0), matchingPolicy: .nextTime)
+    static func nextMorning(after now: Date, timeMinutes: Int = 8 * 60,
+                            calendar: Calendar = .current) -> Date? {
+        let minutes = min(max(timeMinutes, 0), 23 * 60 + 59)
+        return calendar.nextDate(after: now,
+                                 matching: DateComponents(hour: minutes / 60, minute: minutes % 60, second: 0),
+                                 matchingPolicy: .nextTime)
     }
 
     static func request(for date: Date, selection: DailySelectionResponse?, offset: Int = 0,
@@ -57,7 +62,7 @@ final class LocalTaskNotificationScheduler: TaskNotificationScheduling {
             trigger: UNCalendarNotificationTrigger(dateMatching: components, repeats: false))
     }
 
-    @MainActor func schedule(requestPermission: Bool,
+    @MainActor func schedule(requestPermission: Bool, timeMinutes: Int,
                              selection: (Date) async throws -> DailySelectionResponse) async throws {
         revision += 1
         let current = revision
@@ -72,7 +77,7 @@ final class LocalTaskNotificationScheduler: TaskNotificationScheduling {
             if requestPermission { throw TaskNotificationSchedulerError.permissionDenied }
             return
         }
-        guard current == revision, let morning = Self.nextMorning(after: Date()) else { return }
+        guard current == revision, let morning = Self.nextMorning(after: Date(), timeMinutes: timeMinutes) else { return }
         // Replace the legacy repeating request even if the server is unavailable.
         center.removePendingNotificationRequests(withIdentifiers: Self.identifiers)
         for offset in Self.identifiers.indices {
