@@ -403,7 +403,25 @@ final class DashboardViewModel: ObservableObject {
         } catch { allTasksError = error.localizedDescription }
     }
 
-    private func manageCloudTask(_ externalID: String, action: String, text: String? = nil, priority: Int? = nil, dueAt: Date? = nil) async throws {
+    func setSnooze(_ task: SyncReminder, until date: Date?) async -> Bool {
+        guard task.canManage else { return false }
+        let current = session
+        do {
+            try await manageCloudTask(task.id, action: date == nil ? "resume" : "snooze", snoozedUntil: date)
+            if let index = allTasks.firstIndex(where: { $0.id == task.id }) {
+                allTasks[index].snoozedUntil = date
+            }
+            await loadAllTasks()
+            guard current == session else { return false }
+            await refreshReminderStatus()
+            return current == session
+        } catch {
+            if current == session { allTasksError = error.localizedDescription }
+            return false
+        }
+    }
+
+    private func manageCloudTask(_ externalID: String, action: String, text: String? = nil, priority: Int? = nil, dueAt: Date? = nil, snoozedUntil: Date? = nil) async throws {
         var payload: [String: Any] = ["externalId": externalID, "action": action]
         clearCaptureFeedback()
         allTasksError = nil
@@ -412,12 +430,13 @@ final class DashboardViewModel: ObservableObject {
             payload["priority"] = priority
             payload["dueAt"] = dueAt.map { $0.ISO8601Format() as Any } ?? NSNull()
         }
+        if let snoozedUntil { payload["snoozedUntil"] = snoozedUntil.ISO8601Format() }
         if action == "delete" { payload["confirm"] = "DELETE" }
         let body = try JSONSerialization.data(withJSONObject: payload)
         let result: TaskManagementResponse = try await ownerRequest("reminders/manage", body: body)
         guard result.ok else { throw ReminderSyncAPIError.invalidResponse }
-        if action == "archive" || action == "delete" {
-            allTasks.removeAll { $0.id == externalID }
+        if ["archive", "delete", "snooze"].contains(action) {
+            if action != "snooze" { allTasks.removeAll { $0.id == externalID } }
             if var cached = snapshot {
                 cached.tasks.removeAll { $0.id == externalID }
                 cached.pendingCompletions?.remove(externalID)

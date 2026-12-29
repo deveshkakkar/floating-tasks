@@ -11,6 +11,11 @@ struct SyncReminder: Codable, Equatable, Identifiable {
     let priority: Int
     var recurrence: RecurrenceRule? = nil
     var eligibleToday: Bool? = nil
+    var snoozedUntil: Date? = nil
+
+    func isSnoozed(at now: Date = Date()) -> Bool {
+        snoozedUntil.map { $0 > now } ?? false
+    }
 
     var id: String { externalID }
     var canManage: Bool {
@@ -23,7 +28,7 @@ struct SyncReminder: Codable, Equatable, Identifiable {
         case completed, source
         case createdAt
         case modifiedAt
-        case dueAt, recurrence, eligibleToday
+        case dueAt, recurrence, eligibleToday, snoozedUntil
         case priority
     }
 }
@@ -216,7 +221,7 @@ struct TodayDraft {
         previousIds = snapshot.tasks.map(\.id)
         var seen = Set<String>()
         let checked = snapshot.tasks.filter(\.completed)
-        let available = active.filter { !$0.completed && $0.eligibleToday != false }.map {
+        let available = active.filter { !$0.completed && !$0.isSnoozed() && $0.eligibleToday != false }.map {
             DailyTask(id: $0.id, text: $0.text, priority: $0.priority, source: $0.source,
                       pinned: $0.recurrence?.alwaysInclude == true)
         }
@@ -270,11 +275,13 @@ struct TaskQuery: Equatable {
     var deadline = Deadline.any
     var source = Source.any
     var highPriority = false
+    var snoozedOnly = false
 
     func results(in tasks: [SyncReminder], now: Date = Date(), calendar: Calendar = .current) -> [SyncReminder] {
         let term = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let matches = tasks.filter { task in
             if !term.isEmpty && !task.text.localizedStandardContains(term) { return false }
+            if snoozedOnly && !task.isSnoozed(at: now) { return false }
             if highPriority && !(1...4).contains(task.priority) { return false }
             switch source {
             case .any: break

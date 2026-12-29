@@ -342,11 +342,57 @@ private struct Horizon: View {
 }
 
 @MainActor
+private struct SnoozeTaskView: View {
+    let task: SyncReminder
+    @ObservedObject var viewModel: DashboardViewModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var date = shortcut(days: 1)
+    @State private var saving = false
+    @State private var error: String?
+
+    private static func shortcut(days: Int) -> Date {
+        let calendar = Calendar.current
+        let day = calendar.date(byAdding: .day, value: days, to: Date()) ?? Date()
+        return calendar.date(bySettingHour: 8, minute: 0, second: 0, of: day) ?? day
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section(task.text) {
+                    Button("Tomorrow at 8 AM") { date = Self.shortcut(days: 1) }
+                    Button("In a week at 8 AM") { date = Self.shortcut(days: 7) }
+                    DatePicker("Until", selection: $date, in: Date()...)
+                }
+                if let error { Text(error).foregroundStyle(FloatingBrainPalette.danger) }
+            }
+            .navigationTitle("Snooze task")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Snooze") {
+                        saving = true
+                        Task {
+                            if await viewModel.setSnooze(task, until: date) { dismiss() }
+                            else { error = viewModel.allTasksError ?? "Couldn’t snooze this task." }
+                            saving = false
+                        }
+                    }.disabled(date <= Date())
+                }
+            }
+            .disabled(saving)
+            .interactiveDismissDisabled(saving)
+        }
+    }
+}
+
+@MainActor
 private struct AllTasksView: View {
     @ObservedObject var viewModel: DashboardViewModel
     @State private var query = TaskQuery()
     @State private var isShowingAddReminder = false
     @State private var editingTask: SyncReminder?
+    @State private var snoozingTask: SyncReminder?
     @State private var repeatingTask: SyncReminder?
     @State private var deletingTask: SyncReminder?
 
@@ -374,10 +420,16 @@ private struct AllTasksView: View {
                     .disabled(task.completed)
                     .accessibilityLabel(task.completed ? "Completed \(task.text)" : "Finish \(task.text)")
 
-                    Text(task.text)
-                        .strikethrough(task.completed)
-                        .foregroundStyle(task.completed ? FloatingBrainPalette.inkSecondary : FloatingBrainPalette.ink)
-                        .padding(.vertical, 6)
+                    VStack(alignment: .leading) {
+                        Text(task.text)
+                            .strikethrough(task.completed)
+                            .foregroundStyle(task.completed ? FloatingBrainPalette.inkSecondary : FloatingBrainPalette.ink)
+                        if let until = task.snoozedUntil, task.isSnoozed() {
+                            Label("Snoozed until \(until.formatted(date: .abbreviated, time: .shortened))", systemImage: "moon")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 6)
                     Spacer(minLength: 0)
                     if task.recurrence != nil {
                         Image(systemName: "repeat").accessibilityLabel("Repeating task")
@@ -385,6 +437,10 @@ private struct AllTasksView: View {
                     if task.canManage {
                         Menu {
                             Button("Edit") { editingTask = task }
+                            Button("Snooze…") { snoozingTask = task }
+                            if task.isSnoozed() {
+                                Button("Resume now") { Task { _ = await viewModel.setSnooze(task, until: nil) } }
+                            }
                             Button("Repeat…") { repeatingTask = task }
                             Button("Archive") { Task { await viewModel.archiveCloudTask(task) } }
                             Button("Delete", role: .destructive) { deletingTask = task }
@@ -432,6 +488,7 @@ private struct AllTasksView: View {
                     Picker("Source", selection: $query.source) {
                         ForEach(TaskQuery.Source.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                     }
+                    Toggle("Snoozed only", isOn: $query.snoozedOnly)
                     Toggle("High priority only", isOn: $query.highPriority)
                     Button("Reset all") { query = TaskQuery() }
                 } label: {
@@ -459,6 +516,9 @@ private struct AllTasksView: View {
         .sheet(isPresented: $isShowingAddReminder) {
             AddReminderView(viewModel: viewModel)
                 .presentationDetents([.medium])
+        }
+        .sheet(item: $snoozingTask) { task in
+            SnoozeTaskView(task: task, viewModel: viewModel)
         }
         .sheet(item: $repeatingTask) { task in
             RepeatTaskView(task: task, viewModel: viewModel)

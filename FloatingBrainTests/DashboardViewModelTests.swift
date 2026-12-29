@@ -656,6 +656,33 @@ final class CloudDashboardTests: XCTestCase {
         XCTAssertEqual(clock.scheduledTaskCount, 0)
     }
 
+    func testSnoozeAndResumeUseAbsoluteTimesAndKeepTaskSearchable() async throws {
+        let vm = model()
+        var task = SyncReminder(externalID: "one", text: "Later", completed: false, source: "SHARE_EXTENSION",
+                                createdAt: nil, modifiedAt: nil, dueAt: nil, priority: 0)
+        let until = Date().addingTimeInterval(86400)
+        cloud.daily = { [day = selection()] in day }
+        var actions: [String] = []
+        cloud.ownerHandler = { path, body in
+            XCTAssertEqual(path, "reminders/manage")
+            let data = try JSONDecoder().decode([String: String].self, from: XCTUnwrap(body))
+            actions.append(try XCTUnwrap(data["action"]))
+            XCTAssertEqual(data["snoozedUntil"], actions.count == 1 ? until.ISO8601Format() : nil)
+            return Data(#"{"ok":true}"#.utf8)
+        }
+        let saved = await vm.setSnooze(task, until: until)
+        XCTAssertTrue(saved)
+        task.snoozedUntil = until
+        XCTAssertEqual(TaskQuery().results(in: [task]), [task])
+        var query = TaskQuery()
+        query.snoozedOnly = true
+        XCTAssertEqual(query.results(in: [task]), [task])
+        XCTAssertTrue(query.results(in: [task], now: until).isEmpty)
+        let resumed = await vm.setSnooze(task, until: nil)
+        XCTAssertTrue(resumed)
+        XCTAssertEqual(actions, ["snooze", "resume"])
+    }
+
     func testCloudTaskManagementUsesOwnerAPIAndRefreshesToday() async throws {
         let vm = model()
         let task = SyncReminder(externalID: "cloud", text: "Old", completed: false, source: "SHARE_EXTENSION",
