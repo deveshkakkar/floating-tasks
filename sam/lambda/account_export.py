@@ -50,6 +50,8 @@ def _task(item):
         "createdAt": item.get("createdAt"),
         "modifiedAt": item.get("modifiedAt"),
         "dueAt": item.get("dueAt"),
+        "snoozedUntil": item.get("snoozedUntil"),
+        "completedAt": item.get("completedAt"),
         "recurrence": {k: item["recurrence"][k] for k in ("frequency", "interval", "unit", "alwaysInclude")
                        if k in item["recurrence"]} if item.get("recurrence") else None,
     }

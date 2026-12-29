@@ -713,6 +713,10 @@ class DailySelectionTests(unittest.TestCase):
         ]
         selected = APP.daily_selection_items("u", "2026-08-18", reminders)
         self.assertEqual([row["externalId"] for row in selected], ["ready"])
+        delivery = APP._when("2098-12-31T19:00:00-05:00")
+        due = APP.daily_selection_items("u", "2098-12-31", reminders, delivery=delivery)
+        self.assertEqual({row["externalId"] for row in due}, {"ready", "sleep"})
+        self.assertFalse(APP._is_snoozed(reminders[0], delivery))
 
     def test_selection_is_deterministic_and_contains_at_most_three_active_items(self):
         first = APP.daily_selection_items("u", "2026-08-18", self.reminders)

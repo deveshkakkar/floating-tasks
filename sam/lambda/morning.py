@@ -20,4 +20,4 @@ def notification_handler(event, _context):
 
     day = app.selection_date(delivery)
     selection = app.ensure_daily_selection(owner, date_key=day, delivery=delivery)
-    return app._daily_response(selection, f"USER#{owner}")
+    return app._daily_response(selection, f"USER#{owner}", delivery=delivery)

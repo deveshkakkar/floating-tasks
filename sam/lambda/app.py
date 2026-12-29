@@ -219,12 +219,12 @@ def _is_managed_cloud_record(record):
     return record.get("source") in MANAGED_CLOUD_SOURCES
 
 
-def _is_snoozed(record):
+def _is_snoozed(record, at=None):
     until = record.get("snoozedUntil")
     if not until:
         return False
     try:
-        return _when(until) > datetime.now(timezone.utc)
+        return _when(until) > (at or datetime.now(timezone.utc))
     except (TypeError, ValueError):
         return False
 
@@ -315,10 +315,9 @@ def manage_handler(event, _context):
             recurrence = validate_rule(payload.get("recurrence"))
             if recurrence is None and payload.get("stop") is not True:
                 raise ValueError("recurrence or stop required")
-        if action in {"snooze", "resume", "undo"}:
-            if action == "snooze":
-                validate_timestamp(payload.get("snoozedUntil"), required=True)
-            if action == "snooze" and _when(payload["snoozedUntil"]) <= datetime.now(timezone.utc):
+        if action == "snooze":
+            validate_timestamp(payload.get("snoozedUntil"), required=True)
+            if _when(payload["snoozedUntil"]) <= datetime.now(timezone.utc):
                 raise ValueError("snooze must be in the future")
         if action == "edit":
             validate_timestamp(payload.get("dueAt"))
@@ -342,7 +341,6 @@ def manage_handler(event, _context):
     if action == "undo":
         if existing.get("status") != "COMPLETED" or existing.get("recurrence"):
             return response(409, {"error": "undo_unavailable"})
-        action = "undo"
     elif action in {"snooze", "resume"}:
         if existing.get("status") != "ACTIVE":
             return response(409, {"error": "task_unavailable"})
@@ -381,7 +379,7 @@ def manage_handler(event, _context):
         updated["status"] = "ACTIVE"
         updated.pop("archivedAt", None)
     try:
-        refresh = _pinned(existing) or _pinned(updated)
+        refresh = action != "snooze" and (_pinned(existing) or _pinned(updated))
         writes = _reservation_writes(key["PK"], changed=updated) if refresh else []
         _save_cloud_change(existing, updated, writes)
     except ValueError:
@@ -399,10 +397,8 @@ def selection_date(now=None, time_zone=None):
     return current.astimezone(zone).date().isoformat()
 
 
-def daily_selection_items(user_id, date_key, reminders, recent_selections=(), target_count=3):
-    source_rows = {row.get("SK", "").removeprefix("REMINDER#"): row for row in reminders}
-    candidates = [item for item in active_reminder_items(reminders)
-                  if not _is_snoozed(source_rows.get(item["externalId"], {}))]
+def daily_selection_items(user_id, date_key, reminders, recent_selections=(), target_count=3, *, delivery=None):
+    candidates = [item for item in active_reminder_items(reminders) if not _is_snoozed(item, delivery)]
     candidates.sort(key=lambda item: item["externalId"])
     current_date = datetime.strptime(date_key, "%Y-%m-%d").date()
     last_seen = {}
@@ -472,7 +468,7 @@ def daily_selection_items(user_id, date_key, reminders, recent_selections=(), ta
     ]
 
 
-def daily_selection_item(user_id, date_key, generated_at, reminders, recent_selections=(), target_count=3):
+def daily_selection_item(user_id, date_key, generated_at, reminders, recent_selections=(), target_count=3, *, delivery=None):
     return {
         "PK": f"USER#{user_id}",
         "SK": f"DAILY#{date_key}",
@@ -482,7 +478,7 @@ def daily_selection_item(user_id, date_key, generated_at, reminders, recent_sele
         "generatedAt": generated_at,
         "timeZone": os.environ.get("SELECTION_TIME_ZONE", DEFAULT_SELECTION_TIME_ZONE),
         "targetCount": min(max(int(target_count), 1), 10),
-        "items": daily_selection_items(user_id, date_key, reminders, recent_selections, target_count),
+        "items": daily_selection_items(user_id, date_key, reminders, recent_selections, target_count, delivery=delivery),
         "expiresAt": epoch_seconds(generated_at) + DAILY_SELECTION_TTL_SECONDS,
     }
 
@@ -540,6 +536,7 @@ def ensure_daily_selection(user_id, date_key=None, generated_at=None, table=None
         _query_all_reminders(table, key["PK"], consistent=delivery is not None),
         recent,
         target_count,
+        delivery=delivery,
     )
     if delivery is not None:
         # Do not reserve an empty morning before the owner has captured any tasks.
@@ -607,7 +604,7 @@ def edit_daily_handler(event, _context):
     slots = []
     for index, identifier in enumerate(ids, 1):
         task = TABLE.get_item(Key={"PK": pk, "SK": f"REMINDER#{identifier}"}, ConsistentRead=True).get("Item")
-        if not task or not (task.get("status") == "ACTIVE" or
+        if not task or _is_snoozed(task) or not (task.get("status") == "ACTIVE" or
                             (identifier in previous and task.get("status") == "COMPLETED")):
             return response(409, {"error": "task_unavailable"})
         slot = {"slot": index, "externalId": identifier, "text": task["text"], "priority": task.get("priority", 0)}
@@ -643,8 +640,8 @@ def daily_handler(event, _context):
     return _daily_response(item, f"USER#{user_id}")
 
 
-def _daily_response(item, pk):
-    response_items = _current_daily_items(item, TABLE, pk)
+def _daily_response(item, pk, *, delivery=None):
+    response_items = _current_daily_items(item, TABLE, pk, delivery=delivery)
     return response(200, {
         "date": item["selectionDate"],
         "generatedAt": item["generatedAt"],
@@ -654,7 +651,7 @@ def _daily_response(item, pk):
     })
 
 
-def _current_daily_items(selection, table, partition_key, *, for_agent=False):
+def _current_daily_items(selection, table, partition_key, *, for_agent=False, delivery=None):
     """Overlay current reminder state onto a stable daily selection.
 
     Daily membership and slot order come from the persisted selection. A later
@@ -681,7 +678,7 @@ def _current_daily_items(selection, table, partition_key, *, for_agent=False):
             # Archived or deleted cloud tasks must not remain in Today.
             result.pop()
             continue
-        if _is_snoozed(current):
+        if _is_snoozed(current, delivery):
             result.pop()
             continue
         if _pinned(current):
@@ -757,6 +754,7 @@ def active_page(user_id, query_parameters, table, *, for_agent=False):
     next_cursor = encode_cursor(result.get("LastEvaluatedKey"))
     items = active_reminder_items(result.get("Items", []))
     if for_agent:
+        items = [item for item in items if not _is_snoozed(item)]
         for item in items:
             item["status"] = "ACTIVE"
     return response(200, {
@@ -973,6 +971,7 @@ def complete_handler(event, _context):
 
     completed_at = now_iso()
     completed = dict(existing, status="COMPLETED", modifiedAt=completed_at, completedAt=completed_at)
+    completed.pop("snoozedUntil", None)
     try:
         if existing.get("recurrence"):
             # A new identity keeps the completed slot checked. Both writes must succeed together.
@@ -981,6 +980,7 @@ def complete_handler(event, _context):
             following = dict(existing, SK=f"REMINDER#{next_id}", createdAt=completed_at,
                              modifiedAt=completed_at, dueAt=next_due(existing.get("dueAt"), existing["recurrence"], completed_at))
             following.pop("expiresAt", None)
+            following.pop("snoozedUntil", None)
             future = []
             if _pinned(existing):
                 tomorrow = _tomorrow()

@@ -35,7 +35,7 @@ def _daily_proposal(owner, body):
         seen.add(identifier)
         reason = _title(pick["reason"])
         row = TABLE.get_item(Key={"PK": pk, "SK": "REMINDER#" + identifier}, ConsistentRead=True).get("Item")
-        if not row or row.get("status") != "ACTIVE":
+        if not row or row.get("status") != "ACTIVE" or app._is_snoozed(row):
             raise ValueError("invalid reference")
         slots.append({"slot": index, "externalId": identifier, "text": row["text"],
                       "priority": row.get("priority", 0), "source": row.get("source"), "reason": reason})
@@ -150,11 +150,19 @@ def _decide(item, action, title, previous_ids=None):
         if len(proposed) > max(current.get("targetCount", 3), len(pinned)) or not pinned.issubset(proposed):
             raise ValueError("proposal conflicts with daily preferences")
         for pick in item["picks"]:
+            key = {"PK": item["PK"], "SK": "REMINDER#" + pick["externalId"]}
+            row = TABLE.get_item(Key=key, ConsistentRead=True).get("Item") or {}
+            if app._is_snoozed(row):
+                raise ValueError("task snoozed")
+            snooze_guard = "snoozedUntil = :until" if "snoozedUntil" in row else "attribute_not_exists(snoozedUntil)"
+            values = {":active": "ACTIVE", ":text": pick["text"]}
+            if "snoozedUntil" in row:
+                values[":until"] = row["snoozedUntil"]
             writes.append({"ConditionCheck": {
-                "TableName": TABLE.name, "Key": {"PK": item["PK"], "SK": "REMINDER#" + pick["externalId"]},
-                "ConditionExpression": "#s = :active AND #t = :text",
+                "TableName": TABLE.name, "Key": key,
+                "ConditionExpression": "#s = :active AND #t = :text AND " + snooze_guard,
                 "ExpressionAttributeNames": {"#s": "status", "#t": "text"},
-                "ExpressionAttributeValues": {":active": "ACTIVE", ":text": pick["text"]},
+                "ExpressionAttributeValues": values,
             }})
         writes.append({"Put": {"TableName": TABLE.name, "Item": dict(current, items=item["picks"], generatedAt=now),
                                "ConditionExpression": "generatedAt = :before",
