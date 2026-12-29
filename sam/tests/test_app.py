@@ -324,6 +324,71 @@ class CloudManagementTests(unittest.TestCase):
             self.assertEqual(result["statusCode"], 200)
             self.assertNotIn("expiresAt", APP.TABLE.item)
 
+    def test_snooze_and_resume_keep_cloud_task_active(self):
+        result = APP.manage_handler(self.event({
+            "externalId": "capture:one", "action": "snooze",
+            "snoozedUntil": "2099-01-02T09:00:00Z",
+        }), None)
+        self.assertEqual(result["statusCode"], 200)
+        self.assertEqual(APP.TABLE.item["snoozedUntil"], "2099-01-02T09:00:00Z")
+        self.assertEqual(APP.TABLE.item["status"], "ACTIVE")
+        self.assertEqual(APP.manage_handler(self.event({
+            "externalId": "capture:one", "action": "resume",
+        }), None)["statusCode"], 200)
+        self.assertNotIn("snoozedUntil", APP.TABLE.item)
+
+    def test_undo_restores_completed_cloud_task(self):
+        APP.TABLE.item = {**APP.TABLE.item, "status": "COMPLETED", "completedAt": "2026-12-28T12:00:00Z"}
+        result = APP.manage_handler(self.event({"externalId": "capture:one", "action": "undo"}), None)
+        self.assertEqual(result["statusCode"], 200)
+        self.assertEqual(APP.TABLE.item["status"], "ACTIVE")
+        self.assertNotIn("completedAt", APP.TABLE.item)
+
+    def test_completed_history_is_owner_scoped_and_marks_undo_eligibility(self):
+        class Table:
+            def query(self, **kwargs):
+                self.kwargs = kwargs
+                return {"Items": [
+                    {"PK": "USER#u", "SK": "REMINDER#done", "text": "Done",
+                     "source": "PHOTON", "status": "COMPLETED", "completedAt": "2026-12-28T12:00:00Z"},
+                    {"PK": "USER#u", "SK": "REMINDER#apple", "text": "Apple",
+                     "source": "APPLE_REMINDERS", "status": "COMPLETED"},
+                ], "LastEvaluatedKey": {"PK": "USER#u", "SK": "REMINDER#next"}}
+
+        table = Table()
+        original = APP.TABLE
+        original_key = APP.Key
+        class Condition:
+            def __and__(self, other):
+                return self
+        class FakeKey:
+            def __init__(self, name): self.name = name
+            def eq(self, value): return Condition()
+            def begins_with(self, value): return Condition()
+        class FakeAttr:
+            def __init__(self, name): self.name = name
+            def eq(self, value): return Condition()
+        APP.TABLE = table
+        APP.Key = FakeKey
+        original_attr = APP.Attr
+        APP.Attr = FakeAttr
+        try:
+            result = APP.handler({
+                "routeKey": "GET /reminders/completed",
+                "requestContext": {"authorizer": {"jwt": {"claims": {"sub": "u"}}}},
+            }, None)
+        finally:
+            APP.TABLE = original
+            APP.Key = original_key
+            APP.Attr = original_attr
+        self.assertEqual(result["statusCode"], 200)
+        body = json.loads(result["body"])
+        self.assertEqual(body["items"][0]["completedAt"], "2026-12-28T12:00:00Z")
+        self.assertTrue(body["items"][0]["canUndo"])
+        self.assertFalse(body["items"][1]["canUndo"])
+        self.assertEqual(table.kwargs["Limit"], 50)
+        self.assertTrue(table.kwargs["ConsistentRead"])
+
     def test_cloud_priority_and_deadline_can_be_set_and_cleared(self):
         edit = {"externalId": "capture:one", "action": "edit", "text": "Test", "priority": 1,
                 "dueAt": "2026-12-30T12:00:00Z"}
@@ -614,6 +679,7 @@ class ActiveReminderTests(unittest.TestCase):
             APP.TABLE = original
         self.assertEqual(result["statusCode"], 200)
         self.assertEqual(table.item["status"], "COMPLETED")
+        self.assertIn("completedAt", table.item)
 
     def test_complete_rejects_apple_task(self):
         class Table:
@@ -639,6 +705,14 @@ class DailySelectionTests(unittest.TestCase):
         {"SK": "REMINDER#three", "status": "ACTIVE", "text": "Three", "priority": 2},
         {"SK": "REMINDER#done", "status": "COMPLETED", "text": "Done", "priority": 0},
     ]
+
+    def test_snoozed_tasks_are_excluded_until_they_are_due(self):
+        reminders = [
+            {"SK": "REMINDER#sleep", "status": "ACTIVE", "text": "Sleep", "snoozedUntil": "2099-01-01T00:00:00Z"},
+            {"SK": "REMINDER#ready", "status": "ACTIVE", "text": "Ready"},
+        ]
+        selected = APP.daily_selection_items("u", "2026-08-18", reminders)
+        self.assertEqual([row["externalId"] for row in selected], ["ready"])
 
     def test_selection_is_deterministic_and_contains_at_most_three_active_items(self):
         first = APP.daily_selection_items("u", "2026-08-18", self.reminders)

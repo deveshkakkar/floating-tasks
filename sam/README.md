@@ -43,10 +43,11 @@ Authenticated routes use the Cognito JWT subject to identify the user:
 
 | Method and path | Purpose |
 | --- | --- |
-| `POST /v1/reminders/manage` | Owner-only cloud task changes. Send `externalId` and `action` (edit, archive, restore, delete). Edits require `text`. Deletion requires `confirm` equal to `DELETE`. |
+| `POST /v1/reminders/manage` | Owner-only cloud task changes. Send `externalId` and `action` (edit, archive, restore, delete, snooze, resume, undo). Snooze requires a future `snoozedUntil` ISO 8601 timestamp; undo only reopens a non-recurring completed cloud task. Apple Reminders are read-only here. Edits require `text`; deletion requires `confirm` equal to `DELETE`. |
 | `POST /v1/reminders/notification` | Reserve or read the selection for the next 8 AM alert. Send the intended instant as `deliveryAt` in ISO 8601 format, within the next 26 hours. The server applies the same day boundary as Today. |
 | `POST /v1/reminders/sync` | Reconcile a full Apple Reminders snapshot, including explicit completions |
 | `GET /v1/reminders/active` | Read active tasks and the time of the last successful Reminders upload |
+| `GET /v1/reminders/completed` | Read completed tasks with `externalId`, `text`, `source`, optional `completedAt`, `canUndo`, and `nextCursor` |
 | `GET /v1/reminders/daily` | Read or materialize the day's ordered selection |
 | `POST /v1/reminders/daily` | Replace today's ordered slots using the returned `date`, `previousIds` and distinct `ids` within `targetCount` (1–10, default 3). The account preference persists independently of selection expiry. On 409, reload before editing. |
 | `GET /v1/reminders/archived` | Read archived reminders |
@@ -88,6 +89,14 @@ make the active view available again. Separate pages do not form one transaction
 If the sync timestamp changes between pages, discard that pass and retry.
 Use the active route for read-only displays. The daily route may create the
 day's selection.
+
+Snoozed cloud tasks remain in the active response with `snoozedUntil`, but are
+excluded from Today, automatic selection, pinned slots, suggestions, dashboard
+daily views, and the morning notification until that instant. `resume` removes
+the snooze. These mutations use the same conditional revision guard as other
+task edits and return HTTP 409 when a concurrent update won. The completed
+route is paginated with the same opaque cursor format; `canUndo` is false for
+Apple and recurring completions.
 
 ## Apple reconciliation
 

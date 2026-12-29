@@ -12,10 +12,10 @@ from zoneinfo import ZoneInfo
 
 try:
     import boto3
-    from boto3.dynamodb.conditions import Key
+    from boto3.dynamodb.conditions import Attr, Key
 except ModuleNotFoundError:  # Local pure-function tests do not require the AWS SDK.
     boto3 = None
-    Key = None
+    Attr = Key = None
 
 
 MAX_ITEMS = 500
@@ -150,6 +150,8 @@ def active_reminder_items(records):
                     item["eligibleToday"] = selection_date(datetime.fromisoformat(record["dueAt"].replace("Z", "+00:00"))) <= selection_date()
                 except (TypeError, ValueError, AttributeError):
                     item["eligibleToday"] = True
+        if record.get("snoozedUntil") is not None:
+            item["snoozedUntil"] = record["snoozedUntil"]
         if record.get("source") is not None:
             item["source"] = record["source"]
         items.append(item)
@@ -215,6 +217,16 @@ def next_due(previous, rule, completed_at):
 
 def _is_managed_cloud_record(record):
     return record.get("source") in MANAGED_CLOUD_SOURCES
+
+
+def _is_snoozed(record):
+    until = record.get("snoozedUntil")
+    if not until:
+        return False
+    try:
+        return _when(until) > datetime.now(timezone.utc)
+    except (TypeError, ValueError):
+        return False
 
 
 def _save_cloud_change(existing, updated, extra_writes=None):
@@ -295,7 +307,7 @@ def manage_handler(event, _context):
         external_id = payload.get("externalId")
         action = payload.get("action")
         validate_identifier(external_id)
-        if action not in {"edit", "archive", "restore", "delete", "recurrence"}:
+        if action not in {"edit", "archive", "restore", "delete", "recurrence", "snooze", "resume", "undo"}:
             raise ValueError("invalid action")
         if action == "delete" and payload.get("confirm") != "DELETE":
             return response(400, {"error": "delete_confirmation_required"})
@@ -303,6 +315,11 @@ def manage_handler(event, _context):
             recurrence = validate_rule(payload.get("recurrence"))
             if recurrence is None and payload.get("stop") is not True:
                 raise ValueError("recurrence or stop required")
+        if action in {"snooze", "resume", "undo"}:
+            if action == "snooze":
+                validate_timestamp(payload.get("snoozedUntil"), required=True)
+            if action == "snooze" and _when(payload["snoozedUntil"]) <= datetime.now(timezone.utc):
+                raise ValueError("snooze must be in the future")
         if action == "edit":
             validate_timestamp(payload.get("dueAt"))
             if "priority" in payload and (type(payload["priority"]) is not int or not 0 <= payload["priority"] <= 9):
@@ -322,14 +339,28 @@ def manage_handler(event, _context):
     if not _is_managed_cloud_record(existing):
         return response(409, {"error": "apple_reminder_requires_reminders"})
 
-    if existing.get("status") not in {"ACTIVE", "DELETED"}:
+    if action == "undo":
+        if existing.get("status") != "COMPLETED" or existing.get("recurrence"):
+            return response(409, {"error": "undo_unavailable"})
+        action = "undo"
+    elif action in {"snooze", "resume"}:
+        if existing.get("status") != "ACTIVE":
+            return response(409, {"error": "task_unavailable"})
+    elif existing.get("status") not in {"ACTIVE", "DELETED"}:
         return response(409, {"error": "task_unavailable"})
-    if action != "delete" and (action == "restore") != (existing["status"] == "DELETED"):
+    if action not in {"delete", "snooze", "resume", "undo"} and (action == "restore") != (existing["status"] == "DELETED"):
         return response(409, {"error": "reminder_changed"})
 
     updated = dict(existing, modifiedAt=now_iso())
     updated.pop("expiresAt", None)
-    if action == "recurrence":
+    if action == "snooze":
+        updated["snoozedUntil"] = payload["snoozedUntil"]
+    elif action == "resume":
+        updated.pop("snoozedUntil", None)
+    elif action == "undo":
+        updated["status"] = "ACTIVE"
+        updated.pop("completedAt", None)
+    elif action == "recurrence":
         if payload.get("stop") is True:
             updated.pop("recurrence", None)
         else:
@@ -369,7 +400,10 @@ def selection_date(now=None, time_zone=None):
 
 
 def daily_selection_items(user_id, date_key, reminders, recent_selections=(), target_count=3):
-    candidates = sorted(active_reminder_items(reminders), key=lambda item: item["externalId"])
+    source_rows = {row.get("SK", "").removeprefix("REMINDER#"): row for row in reminders}
+    candidates = [item for item in active_reminder_items(reminders)
+                  if not _is_snoozed(source_rows.get(item["externalId"], {}))]
+    candidates.sort(key=lambda item: item["externalId"])
     current_date = datetime.strptime(date_key, "%Y-%m-%d").date()
     last_seen = {}
     deferred = {}
@@ -645,6 +679,9 @@ def _current_daily_items(selection, table, partition_key, *, for_agent=False):
         if current.get("status") == "REMOVED" or (
                 current.get("status") == "DELETED" and _is_managed_cloud_record(current)):
             # Archived or deleted cloud tasks must not remain in Today.
+            result.pop()
+            continue
+        if _is_snoozed(current):
             result.pop()
             continue
         if _pinned(current):
@@ -935,7 +972,7 @@ def complete_handler(event, _context):
         return response(409, {"error": "complete_in_apple_reminders"})
 
     completed_at = now_iso()
-    completed = dict(existing, status="COMPLETED", modifiedAt=completed_at)
+    completed = dict(existing, status="COMPLETED", modifiedAt=completed_at, completedAt=completed_at)
     try:
         if existing.get("recurrence"):
             # A new identity keeps the completed slot checked. Both writes must succeed together.
@@ -975,6 +1012,39 @@ def complete_handler(event, _context):
         external_id,
     )
     return response(200, {"completed": True, "externalId": external_id, **({"nextOccurrence": next_id} if existing.get("recurrence") else {})})
+
+
+def completed_handler(event, _context):
+    user_id = user_id_from_event(event)
+    if not user_id:
+        return response(401, {"error": "unauthorized"})
+    query = event.get("queryStringParameters") or {}
+    cursor = decode_cursor(query.get("cursor")) if "cursor" in query else None
+    if "cursor" in query and cursor is None:
+        return response(400, {"error": "invalid_cursor"})
+    key = f"USER#{user_id}"
+    request = {
+        "KeyConditionExpression": Key("PK").eq(key) & Key("SK").begins_with("REMINDER#"),
+        "FilterExpression": Attr("status").eq("COMPLETED"),
+        "Limit": MAX_ACTIVE_PAGE_SIZE,
+        "ConsistentRead": True,
+    }
+    if cursor:
+        if cursor.get("PK") != key or not cursor.get("SK", "").startswith("REMINDER#"):
+            return response(400, {"error": "invalid_cursor"})
+        request["ExclusiveStartKey"] = cursor
+    page = TABLE.query(**request)
+    items = []
+    for row in page.get("Items", []):
+        item = {
+            "externalId": row["SK"].removeprefix("REMINDER#"),
+            "text": row.get("text"), "source": row.get("source"),
+            "canUndo": row.get("source") in MANAGED_CLOUD_SOURCES and not row.get("recurrence"),
+        }
+        if row.get("completedAt"):
+            item["completedAt"] = row["completedAt"]
+        items.append(item)
+    return response(200, {"items": items, "nextCursor": encode_cursor(page.get("LastEvaluatedKey"))})
 
 
 def verify_photon_signature(raw_body, timestamp, signature, secret, now=None):
@@ -1432,6 +1502,8 @@ def handler(event, _context):
     if route == "POST /reminders/notification":
         from morning import notification_handler
         return notification_handler(event, _context)
+    if route in {"GET /reminders/completed", "/reminders/completed"}:
+        return completed_handler(event, _context)
     if route in {"GET /reminders/daily", "/reminders/daily"}:
         return daily_handler(event, _context)
     if route in {"GET /reminders/active", "/reminders/active"}:
