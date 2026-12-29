@@ -80,9 +80,12 @@ final class LocalTaskNotificationScheduler: TaskNotificationScheduling {
         guard current == revision, let morning = Self.nextMorning(after: Date(), timeMinutes: timeMinutes) else { return }
         // Replace the legacy repeating request even if the server is unavailable.
         center.removePendingNotificationRequests(withIdentifiers: Self.identifiers)
+        var delivery = morning
         for offset in Self.identifiers.indices {
-            guard current == revision, let date = Calendar.current.date(byAdding: .day, value: offset, to: morning) else { return }
-            try await center.add(Self.request(for: date, selection: nil, offset: offset))
+            guard current == revision else { return }
+            try await center.add(Self.request(for: delivery, selection: nil, offset: offset))
+            guard let next = Self.nextMorning(after: delivery, timeMinutes: timeMinutes) else { break }
+            delivery = next
         }
         guard current == revision else { return }
         let plan = try await selection(morning)

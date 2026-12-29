@@ -150,7 +150,9 @@ extension SyncModelsTests {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
         let now = try Date.ISO8601FormatStyle().parse("2026-03-07T14:00:00Z")
-        let delivery = try XCTUnwrap(LocalTaskNotificationScheduler.nextMorning(after: now, timeMinutes: 9 * 60 + 30, calendar: calendar))
+        let today = try XCTUnwrap(LocalTaskNotificationScheduler.nextMorning(after: now, timeMinutes: 570, calendar: calendar))
+        XCTAssertEqual(today.ISO8601Format(), "2026-03-07T14:30:00Z")
+        let delivery = try XCTUnwrap(LocalTaskNotificationScheduler.nextMorning(after: today, timeMinutes: 570, calendar: calendar))
         XCTAssertEqual(delivery.ISO8601Format(), "2026-03-08T13:30:00Z")
         let selection = DailySelectionResponse(date: "2026-03-08", generatedAt: now, items: [
             DailySelectionItem(slot: 2, source: nil, completed: true, externalID: "b", text: "Second", priority: 0),
