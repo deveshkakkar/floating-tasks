@@ -1020,9 +1020,9 @@ def completed_handler(event, _context):
         return response(401, {"error": "unauthorized"})
     query = event.get("queryStringParameters") or {}
     cursor = decode_cursor(query.get("cursor")) if "cursor" in query else None
-    if "cursor" in query and cursor is None:
-        return response(400, {"error": "invalid_cursor"})
     key = f"USER#{user_id}"
+    if "cursor" in query and (not cursor or cursor["PK"] != key):
+        return response(400, {"error": "invalid_cursor"})
     request = {
         "KeyConditionExpression": Key("PK").eq(key) & Key("SK").begins_with("REMINDER#"),
         "FilterExpression": Attr("status").eq("COMPLETED"),
@@ -1030,8 +1030,6 @@ def completed_handler(event, _context):
         "ConsistentRead": True,
     }
     if cursor:
-        if cursor.get("PK") != key or not cursor.get("SK", "").startswith("REMINDER#"):
-            return response(400, {"error": "invalid_cursor"})
         request["ExclusiveStartKey"] = cursor
     page = TABLE.query(**request)
     items = []

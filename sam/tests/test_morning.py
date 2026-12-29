@@ -31,6 +31,18 @@ class MorningTests(unittest.TestCase):
             self.assertEqual(saved["items"], payload["items"])
             self.assertEqual({x["externalId"] for x in saved["items"]}, set("def"))
 
+    def test_reserved_slots_use_the_delivery_instant_for_snoozes(self):
+        with patch.object(self.app, "TABLE") as table:
+            table.get_item.side_effect = [
+                {"Item": {"selectionDate": "2026-12-25", "generatedAt": "now",
+                          "items": [{"slot": 1, "externalId": "later"}, {"slot": 2, "externalId": "due"}]}},
+                {"Item": {"text": "Later", "status": "ACTIVE", "snoozedUntil": "2026-12-25T13:01:00Z"}},
+                {"Item": {"text": "Due", "status": "ACTIVE", "snoozedUntil": "2026-12-25T08:00:00-05:00"}},
+            ]
+            result = morning.notification_handler(self.event, None)
+            rows = json.loads(result["body"])["items"]
+            self.assertEqual([(r["slot"], r["text"]) for r in rows], [(1, "Due")])
+
     def test_existing_edited_order_is_preserved(self):
         with patch.object(self.app, "TABLE") as table:
             table.get_item.side_effect = [{"Item": {"selectionDate": "2026-12-25", "generatedAt": "now",

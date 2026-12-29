@@ -337,6 +337,18 @@ class CloudManagementTests(unittest.TestCase):
         }), None)["statusCode"], 200)
         self.assertNotIn("snoozedUntil", APP.TABLE.item)
 
+    def test_undo_cannot_reopen_a_repeat_or_an_apple_task(self):
+        for record in ({"source": "APPLE_REMINDERS"}, {"recurrence": {"frequency": "daily"}}):
+            APP.TABLE.item = dict(self.item, status="COMPLETED", **record)
+            result = APP.manage_handler(self.event({"externalId": "capture:one", "action": "undo"}), None)
+            self.assertEqual(result["statusCode"], 409)
+            self.assertEqual(APP.TABLE.item["status"], "COMPLETED")
+
+    def test_history_rejects_foreign_cursor_before_query(self):
+        event = self.event({})
+        event["queryStringParameters"] = {"cursor": APP.encode_cursor({"PK": "USER#other", "SK": "REMINDER#one"})}
+        self.assertEqual(APP.completed_handler(event, None)["statusCode"], 400)
+
     def test_undo_restores_completed_cloud_task(self):
         APP.TABLE.item = {**APP.TABLE.item, "status": "COMPLETED", "completedAt": "2026-12-28T12:00:00Z"}
         result = APP.manage_handler(self.event({"externalId": "capture:one", "action": "undo"}), None)

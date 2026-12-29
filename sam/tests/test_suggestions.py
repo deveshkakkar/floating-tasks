@@ -119,6 +119,11 @@ class SuggestionTests(unittest.TestCase):
         self.assertEqual(suggestions.review(event, None)["statusCode"], 409)
         self.table.meta.client.transact_write_items.assert_not_called()
         event["body"] = json.dumps(dict(body, previousIds=[]))
+        reminder = self.table.items[("USER#owner", "REMINDER#0")]
+        reminder["snoozedUntil"] = "2099-01-01T00:00:00Z"
+        self.assertEqual(suggestions.review(event, None)["statusCode"], 409)
+        self.table.meta.client.transact_write_items.assert_not_called()
+        del reminder["snoozedUntil"]
         self.assertEqual(suggestions.review(event, None)["statusCode"], 200)
         writes = self.table.meta.client.transact_write_items.call_args.kwargs["TransactItems"]
         self.assertEqual(len([w for w in writes if "ConditionCheck" in w]), 3)

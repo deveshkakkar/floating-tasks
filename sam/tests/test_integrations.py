@@ -77,6 +77,8 @@ class IntegrationTests(unittest.TestCase):
         result = mod.agent_handler(event, None)
         payload = json.loads(result["body"])
         self.assertEqual(payload["items"][0]["externalId"], "a")
+        self.table.items[("USER#owner", "REMINDER#a")]["snoozedUntil"] = "2099-01-01T00:00:00Z"
+        self.assertEqual(json.loads(mod.agent_handler(event, None)["body"])["items"], [])
         self.assertNotIn("PK", payload["items"][0])
 
     def test_wrong_scope_expiry_and_cross_owner_revocation(self):
