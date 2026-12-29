@@ -339,7 +339,8 @@ def manage_handler(event, _context):
         return response(409, {"error": "apple_reminder_requires_reminders"})
 
     if action == "undo":
-        if existing.get("status") != "COMPLETED" or existing.get("recurrence"):
+        if (existing.get("status") != "COMPLETED" or existing.get("recurrence") or existing.get("nextOccurrence")
+                or not existing.get("modifiedAt") or payload.get("revision") != existing["modifiedAt"]):
             return response(409, {"error": "undo_unavailable"})
     elif action in {"snooze", "resume"}:
         if existing.get("status") != "ACTIVE":
@@ -1037,7 +1038,9 @@ def completed_handler(event, _context):
         item = {
             "externalId": row["SK"].removeprefix("REMINDER#"),
             "text": row.get("text"), "source": row.get("source"),
-            "canUndo": row.get("source") in MANAGED_CLOUD_SOURCES and not row.get("recurrence"),
+            "revision": row.get("modifiedAt"),
+            "canUndo": bool(row.get("modifiedAt") and row.get("source") in MANAGED_CLOUD_SOURCES
+                            and not row.get("recurrence") and not row.get("nextOccurrence")),
         }
         if row.get("completedAt"):
             item["completedAt"] = row["completedAt"]

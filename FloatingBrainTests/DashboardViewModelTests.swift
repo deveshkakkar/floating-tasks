@@ -691,14 +691,14 @@ final class CloudDashboardTests: XCTestCase {
         var pages = [
             #"{"items":[],"nextCursor":"second"}"#,
             #"{"items":[{"externalId":"old","source":"APPLE_REMINDERS","canUndo":false}],"nextCursor":"last"}"#,
-            #"{"items":[{"externalId":"one","source":"AI","completedAt":"2026-12-26T15:00:00Z","canUndo":true}]}"#
+            #"{"items":[{"externalId":"one","source":"AI","completedAt":"2026-12-26T15:00:00Z","canUndo":true,"revision":"v2"}]}"#
         ]
         var writes = 0
         cloud.ownerHandler = { path, body in
             if path == "reminders/completed" { return Data(pages.removeFirst().utf8) }
             XCTAssertEqual(path, "reminders/manage")
             XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: XCTUnwrap(body)),
-                           ["action": "undo", "externalId": "one"])
+                           ["action": "undo", "externalId": "one", "revision": "v2"])
             writes += 1
             return Data(#"{"ok":true}"#.utf8)
         }

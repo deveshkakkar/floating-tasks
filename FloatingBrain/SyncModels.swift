@@ -208,6 +208,7 @@ struct CompletedTask: Decodable, Identifiable {
     let source: String?
     let completedAt: Date?
     let canUndo: Bool
+    var revision: String? = nil
     var id: String { externalId }
     var sourceName: String {
         switch source {

@@ -371,14 +371,14 @@ final class DashboardViewModel: ObservableObject {
     }
 
     func undoCompletion(_ task: CompletedTask) async {
-        guard task.canUndo, !loadingHistory, undoingID == nil,
+        guard task.canUndo, let revision = task.revision, !loadingHistory, undoingID == nil,
               completedTasks.contains(where: { $0.id == task.id && $0.canUndo }) else { return }
         let current = session
         undoingID = task.id
         historyError = nil
         defer { if current == session { undoingID = nil } }
         do {
-            try await manageCloudTask(task.id, action: "undo")
+            try await manageCloudTask(task.id, action: "undo", revision: revision)
             completedTasks.removeAll { $0.id == task.id }
             if var cached = snapshot, let index = cached.tasks.firstIndex(where: { $0.id == task.id }) {
                 cached.pendingCompletions?.remove(task.id)
@@ -479,7 +479,7 @@ final class DashboardViewModel: ObservableObject {
         }
     }
 
-    private func manageCloudTask(_ externalID: String, action: String, text: String? = nil, priority: Int? = nil, dueAt: Date? = nil, snoozedUntil: Date? = nil) async throws {
+    private func manageCloudTask(_ externalID: String, action: String, text: String? = nil, priority: Int? = nil, dueAt: Date? = nil, snoozedUntil: Date? = nil, revision: String? = nil) async throws {
         var payload: [String: Any] = ["externalId": externalID, "action": action]
         clearCaptureFeedback()
         allTasksError = nil
@@ -488,6 +488,7 @@ final class DashboardViewModel: ObservableObject {
             payload["priority"] = priority
             payload["dueAt"] = dueAt.map { $0.ISO8601Format() as Any } ?? NSNull()
         }
+        if let revision { payload["revision"] = revision }
         if let snoozedUntil { payload["snoozedUntil"] = snoozedUntil.ISO8601Format() }
         if action == "delete" { payload["confirm"] = "DELETE" }
         let body = try JSONSerialization.data(withJSONObject: payload)

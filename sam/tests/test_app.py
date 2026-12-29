@@ -340,7 +340,7 @@ class CloudManagementTests(unittest.TestCase):
     def test_undo_cannot_reopen_a_repeat_or_an_apple_task(self):
         for record in ({"source": "APPLE_REMINDERS"}, {"recurrence": {"frequency": "daily"}}):
             APP.TABLE.item = dict(self.item, status="COMPLETED", **record)
-            result = APP.manage_handler(self.event({"externalId": "capture:one", "action": "undo"}), None)
+            result = APP.manage_handler(self.event({"externalId": "capture:one", "action": "undo", "revision": "old"}), None)
             self.assertEqual(result["statusCode"], 409)
             self.assertEqual(APP.TABLE.item["status"], "COMPLETED")
 
@@ -351,7 +351,10 @@ class CloudManagementTests(unittest.TestCase):
 
     def test_undo_restores_completed_cloud_task(self):
         APP.TABLE.item = {**APP.TABLE.item, "status": "COMPLETED", "completedAt": "2026-12-28T12:00:00Z"}
-        result = APP.manage_handler(self.event({"externalId": "capture:one", "action": "undo"}), None)
+        payload = {"externalId": "capture:one", "action": "undo", "revision": "stale"}
+        self.assertEqual(APP.manage_handler(self.event(payload), None)["statusCode"], 409)
+        payload["revision"] = APP.TABLE.item["modifiedAt"]
+        result = APP.manage_handler(self.event(payload), None)
         self.assertEqual(result["statusCode"], 200)
         self.assertEqual(APP.TABLE.item["status"], "ACTIVE")
         self.assertNotIn("completedAt", APP.TABLE.item)
@@ -362,7 +365,7 @@ class CloudManagementTests(unittest.TestCase):
                 self.kwargs = kwargs
                 return {"Items": [
                     {"PK": "USER#u", "SK": "REMINDER#done", "text": "Done",
-                     "source": "PHOTON", "status": "COMPLETED", "completedAt": "2026-12-28T12:00:00Z"},
+                     "source": "PHOTON", "status": "COMPLETED", "modifiedAt": "rev", "completedAt": "2026-12-28T12:00:00Z"},
                     {"PK": "USER#u", "SK": "REMINDER#apple", "text": "Apple",
                      "source": "APPLE_REMINDERS", "status": "COMPLETED"},
                 ], "LastEvaluatedKey": {"PK": "USER#u", "SK": "REMINDER#next"}}

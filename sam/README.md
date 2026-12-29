@@ -96,7 +96,8 @@ daily views, and the morning notification until that instant. `resume` removes
 the snooze. These mutations use the same conditional revision guard as other
 task edits and return HTTP 409 when a concurrent update won. The completed
 route is paginated with the same opaque cursor format; `canUndo` is false for
-Apple and recurring completions.
+Apple and recurring completions. Pass the returned `revision` unchanged with
+`undo`. A stale revision returns 409 so a later completion stays intact.
 
 ## Apple reconciliation
 
