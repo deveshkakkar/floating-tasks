@@ -401,8 +401,74 @@ class CloudManagementTests(unittest.TestCase):
         self.assertEqual(body["items"][0]["completedAt"], "2026-12-28T12:00:00Z")
         self.assertTrue(body["items"][0]["canUndo"])
         self.assertFalse(body["items"][1]["canUndo"])
-        self.assertEqual(table.kwargs["Limit"], 50)
+        self.assertEqual(table.kwargs["Limit"], 500)
         self.assertTrue(table.kwargs["ConsistentRead"])
+        self.assertEqual(APP.decode_cursor(body["nextCursor"]), {"PK": "USER#u", "SK": "REMINDER#next"})
+
+    def test_history_resumes_dense_final_query_without_dropping_matches(self):
+        rows = [{"PK": "USER#u", "SK": f"REMINDER#{i:03}"} for i in range(123)]
+        event = self.event({})
+        with patch.object(APP, "Key"), patch.object(APP, "Attr"), patch.object(APP, "TABLE") as table:
+            table.query.side_effect = [
+                {"Items": rows},
+                {"Items": rows[50:100], "LastEvaluatedKey": rows[99]},
+                {"Items": rows[100:]},
+            ]
+            ids = []
+            for start in (0, 50, 100):
+                page = json.loads(APP.completed_handler(event, None)["body"])
+                request = table.query.call_args.kwargs
+                self.assertEqual(request["Limit"], 50 if start else 500)
+                if start:
+                    self.assertEqual(request["ExclusiveStartKey"], rows[start - 1])
+                self.assertLessEqual(len(page["items"]), 50)
+                ids.extend(item["externalId"] for item in page["items"])
+                event["queryStringParameters"] = {"cursor": page["nextCursor"]}
+            self.assertIsNone(page["nextCursor"])
+            self.assertEqual(ids, [f"{i:03}" for i in range(123)])
+
+    def test_history_stays_dense_across_empty_blocks_and_retries(self):
+        event = self.event({})
+        ids = []
+        evaluated = 0
+
+        def query(Limit, ExclusiveStartKey=None, **kwargs):
+            nonlocal evaluated
+            start = int(ExclusiveStartKey["SK"].split("#")[1]) + 1 if ExclusiveStartKey else 0
+            end = min(start + Limit, 1000)
+            evaluated += end - start
+            keys = [{"PK": "USER#u", "SK": f"REMINDER#{i:04}"} for i in range(start, end)]
+            return {"Items": [key for i, key in enumerate(keys, start) if i % 100 < 50],
+                    "LastEvaluatedKey": keys[-1] if end < 1000 else None}
+
+        with patch.object(APP, "Key"), patch.object(APP, "Attr"), patch.object(APP, "TABLE") as table:
+            table.query.side_effect = query
+            for attempt in range(21):
+                page = json.loads(APP.completed_handler(event, None)["body"])
+                if attempt == 1:  # Lose the response and retry the same cursor.
+                    continue
+                ids.extend(int(item["externalId"]) for item in page["items"])
+                if not page["nextCursor"]:
+                    break
+                event["queryStringParameters"] = {"cursor": page["nextCursor"]}
+            self.assertIsNone(page["nextCursor"])
+            self.assertEqual(ids, [i for i in range(1000) if i % 100 < 50])
+            self.assertLessEqual(evaluated, 1000 + 450 + 50)  # One read-ahead and one retry.
+
+    def test_history_follows_empty_storage_page_and_validates_hinted_cursor(self):
+        key = {"PK": "USER#u", "SK": "REMINDER#large"}
+        event = self.event({})
+        with patch.object(APP, "Key"), patch.object(APP, "Attr"), patch.object(APP, "TABLE") as table:
+            table.query.return_value = {"Items": [], "LastEvaluatedKey": key}
+            page = json.loads(APP.completed_handler(event, None)["body"])
+            self.assertEqual(APP.decode_cursor(page["nextCursor"]), key)
+            event["queryStringParameters"] = {"cursor": page["nextCursor"]}
+            APP.completed_handler(event, None)
+            self.assertEqual(table.query.call_args.kwargs["ExclusiveStartKey"], key)
+            for token in ("dense.", "dense." + APP.encode_cursor(dict(key, PK="USER#other"))):
+                event["queryStringParameters"] = {"cursor": token}
+                self.assertEqual(APP.completed_handler(event, None)["statusCode"], 400)
+            self.assertEqual(table.query.call_count, 2)
 
     def test_cloud_priority_and_deadline_can_be_set_and_cleared(self):
         edit = {"externalId": "capture:one", "action": "edit", "text": "Test", "priority": 1,
