@@ -740,7 +740,8 @@ private struct BrainView: View {
 
     var body: some View {
         List {
-            if viewModel.thoughts.isEmpty {
+            if let error = viewModel.thoughtError { Text(error) }
+            else if viewModel.thoughts.isEmpty {
                 ContentUnavailableView("No thoughts yet", systemImage: "lightbulb",
                                        description: Text("Capture an idea before it disappears."))
             }
@@ -753,7 +754,7 @@ private struct BrainView: View {
                             .foregroundStyle(FloatingBrainPalette.ink)
                             .multilineTextAlignment(.leading)
                         Text(thought.capturedAt.formatted(date: .abbreviated, time: .shortened)
-                             + (thought.followUps.isEmpty ? "" : " · (thought.followUps.count) follow-up"))
+                             + (thought.followUps.isEmpty ? "" : " · \(thought.followUps.count) follow-up(s)"))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -796,7 +797,8 @@ private struct ThoughtCaptureView: View {
                             }
                         }
                 }
-                Text("Saved locally first. It stays a thought until you choose what to do with it.")
+                if let error = viewModel.thoughtError { Text(error) }
+                Text("Saved on this device only. No task will be created.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -834,6 +836,7 @@ private struct ThoughtDetailView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+                if let error = viewModel.thoughtError { Text(error) }
                 Section("Follow-ups") {
                     ForEach(thought.followUps) { item in
                         VStack(alignment: .leading) {

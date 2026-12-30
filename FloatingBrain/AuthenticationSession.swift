@@ -25,14 +25,33 @@ struct UnconfiguredSignInService: SignInService {
     }
 }
 
+extension AuthTokens {
+    // Namespace local files from an established Cognito session. Never authorize requests from this claim.
+    var thoughtOwner: UUID? {
+        let parts = accessToken.split(separator: ".")
+        guard parts.count == 3 else { return nil }
+        var payload = parts[1].replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        payload += String(repeating: "=", count: (4 - payload.count % 4) % 4)
+        struct Claims: Decodable { let sub: UUID }
+        guard let data = Data(base64Encoded: payload) else { return nil }
+        return try? JSONDecoder().decode(Claims.self, from: data).sub
+    }
+}
+
 protocol AuthenticationSession {
+    var thoughtOwner: UUID? { get }
     var state: AuthenticationState { get }
     var sessionID: UUID? { get }
     func restore() throws -> AuthenticationState
     func signOut() throws
 }
 
+extension AuthenticationSession {
+    var thoughtOwner: UUID? { nil }
+}
+
 final class KeychainAuthenticationSession: AuthenticationSession {
+    private(set) var thoughtOwner: UUID?
     private(set) var sessionID: UUID?
     var revoker: (any CognitoTokenRevoking)?
     private let tokenStore: any TokenStore
@@ -46,6 +65,7 @@ final class KeychainAuthenticationSession: AuthenticationSession {
     func restore() throws -> AuthenticationState {
         let tokens = try tokenStore.load()
         sessionID = tokens?.sessionID
+        thoughtOwner = tokens?.thoughtOwner
         if tokenStore is KeychainTokenStore, let tokens {
             WidgetAccess(sessionID: tokens.sessionID, token: tokens.accessToken).save()
         }
@@ -63,6 +83,7 @@ final class KeychainAuthenticationSession: AuthenticationSession {
             }
         }
         sessionID = nil
+        thoughtOwner = nil
         state = .signedOut
     }
 }

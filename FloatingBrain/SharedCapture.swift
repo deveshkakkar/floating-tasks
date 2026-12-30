@@ -45,23 +45,21 @@ struct ThoughtFollowUp: Codable, Equatable, Identifiable {
     }
 }
 
-final class ThoughtStore {
-    private let defaults: UserDefaults
-    private let key: String
+struct ThoughtStore {
+    let file: URL
 
-    init(sessionID: UUID, defaults: UserDefaults = .standard) {
-        self.defaults = defaults
-        self.key = "thoughts.(sessionID.uuidString)"
+    init(owner: UUID, directory: URL = .applicationSupportDirectory) {
+        file = directory.appendingPathComponent("thoughts-" + owner.uuidString + ".json")
     }
 
-    func read() -> [ThoughtRecord] {
-        guard let data = defaults.data(forKey: key) else { return [] }
-        return (try? JSONDecoder().decode([ThoughtRecord].self, from: data)) ?? []
+    func read() throws -> [ThoughtRecord] {
+        do { return try JSONDecoder().decode([ThoughtRecord].self, from: Data(contentsOf: file)) }
+        catch CocoaError.fileReadNoSuchFile { return [] }
     }
 
-    func write(_ thoughts: [ThoughtRecord]) {
-        guard let data = try? JSONEncoder().encode(thoughts) else { return }
-        defaults.set(data, forKey: key)
+    func write(_ records: [ThoughtRecord]) throws {
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(records).write(to: file, options: [.atomic, .completeFileProtection])
     }
 }
 

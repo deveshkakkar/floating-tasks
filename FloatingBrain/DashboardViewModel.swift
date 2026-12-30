@@ -90,13 +90,14 @@ final class DashboardViewModel: ObservableObject {
         self.authenticationSession = authenticationSession
         self.foregroundSyncDefaults = foregroundSyncDefaults
         self.debounceNanoseconds = debounceNanoseconds
-        thoughts = ThoughtStore(sessionID: sessionID).read()
+
         if let savedMinutes = foregroundSyncDefaults?.object(forKey: Self.reminderTimeKey) as? Int {
             reminderTimeMinutes = min(max(savedMinutes, 0), 23 * 60 + 59)
         }
         foregroundSyncEnabled = state.authentication == .signedIn
             && foregroundSyncDefaults?.bool(forKey: Self.foregroundKey) == true
         restoreSnapshot()
+        loadThoughts(authenticationSession?.thoughtOwner)
     }
 
     private func restoreSnapshot() {
@@ -161,6 +162,7 @@ final class DashboardViewModel: ObservableObject {
                 sessionID = authenticationSession.sessionID ?? UUID()
                 foregroundSyncEnabled = state.authentication == .signedIn && foregroundSyncDefaults?.bool(forKey: Self.foregroundKey) == true
                 restoreSnapshot()
+                loadThoughts(authenticationSession.thoughtOwner)
             } catch {
                 state.authentication = .restoreFailure(error)
                 return
@@ -567,25 +569,53 @@ final class DashboardViewModel: ObservableObject {
         }
     }
 
+    private var thoughtStore: ThoughtStore?
+    @Published private(set) var thoughtError: String?
+
+    private func loadThoughts(_ owner: UUID?) {
+        thoughtStore = nil
+        thoughts = []
+        thoughtError = nil
+        guard state.authentication == .signedIn, let owner else { return }
+        let store = ThoughtStore(owner: owner)
+        thoughtStore = store
+        do { thoughts = try store.read() }
+        catch { thoughtError = "Couldn’t read saved thoughts. Unlock your phone and try again." }
+    }
+
+    private func updateThoughts(_ change: (inout [ThoughtRecord]) -> Bool) -> Bool {
+        guard state.authentication == .signedIn, let thoughtStore else {
+            thoughtError = "Sign in again to save thoughts."
+            return false
+        }
+        do {
+            var records = try thoughtStore.read()
+            guard change(&records) else { return false }
+            try thoughtStore.write(records)
+            thoughts = records
+            thoughtError = nil
+            return true
+        } catch {
+            thoughtError = "Couldn’t save this thought. Keep your text and try again."
+            return false
+        }
+    }
+
     func captureThought(_ text: String) -> Bool {
-        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty, state.authentication == .signedIn else { return false }
-        var updated = thoughts
-        updated.insert(ThoughtRecord(text: value), at: 0)
-        ThoughtStore(sessionID: sessionID).write(updated)
-        thoughts = updated
-        captureMessage = "Thought saved. No task created."
-        captureError = nil
-        return true
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        return updateThoughts { records in
+            records.insert(ThoughtRecord(text: text), at: 0)
+            return true
+        }
     }
 
     func appendThought(_ text: String, to thought: ThoughtRecord) -> Bool {
-        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty, state.authentication == .signedIn else { return false }
-        guard let index = thoughts.firstIndex(where: { $0.id == thought.id }) else { return false }
-        thoughts[index].followUps.append(ThoughtFollowUp(text: value))
-        ThoughtStore(sessionID: sessionID).write(thoughts)
-        return true
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        return updateThoughts { records in
+            guard let index = records.firstIndex(where: { $0.id == thought.id }) else { return false }
+            records[index].followUps.append(ThoughtFollowUp(text: text))
+            return true
+        }
     }
 
     func reloadAfterCapture() async {
@@ -724,6 +754,7 @@ final class DashboardViewModel: ObservableObject {
             sessionID = tokens.sessionID
             clearAccountData()
             state.authentication = .signedIn
+            loadThoughts(tokens.thoughtOwner)
             await refreshReminderStatus()
             await processPendingCaptures()
         } catch {
@@ -744,6 +775,9 @@ final class DashboardViewModel: ObservableObject {
     }
 
     private func clearAccountData() {
+        thoughtStore = nil
+        thoughts = []
+        thoughtError = nil
         completedTasks = []
         historyError = nil
         loadingHistory = false
