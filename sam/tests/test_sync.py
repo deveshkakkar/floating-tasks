@@ -441,6 +441,35 @@ class SyncTests(unittest.TestCase):
             APP._write_active([{}], context)
         self.assertEqual(self.table.writes, [])
 
+    def test_parallel_socket_timeout_after_commit_releases_lease_for_replay(self):
+        items = [reminder(str(i)) for i in range(APP.MIN_PARALLEL_WRITES)]
+        self.table.name = "fixture"
+        serializer = Mock()
+        serializer.serialize.side_effect = lambda value: value
+        client = Mock()
+
+        def put(TableName, **kwargs):
+            self.table.put_item(**kwargs)
+            if kwargs["Item"]["SK"] == "REMINDER#0":
+                raise TimeoutError("response stalled")
+
+        client.put_item.side_effect = put
+        with patch.object(APP, "_sync_client", return_value=client), \
+                patch.object(APP, "TypeSerializer", return_value=serializer, create=True), \
+                patch.object(APP, "SYNC_SOCKET_TIMEOUTS", (TimeoutError,)):
+            result = self.sync("first", items, generated=LATE, expected=503)
+        self.assertEqual(result["error"], "sync_in_progress")
+        self.assertEqual(self.rows[STATE]["syncLeaseUntil"], 0)
+        self.assertEqual(self.rows[STATE]["pendingUpload"]["id"], "first")
+        self.assertNotIn("lastSyncId", self.rows[STATE])
+        self.assertNotIn(key(str(APP.SYNC_WORKERS)), self.rows)
+        with patch.object(APP, "now_iso", return_value="2026-10-08T01:01:00Z"):
+            self.sync("retry", items, generated=NOW)
+        for item in items:
+            row = self.rows[key(item["externalId"])]
+            self.assertEqual(row["appleRevision"], 1)
+            self.assertEqual(row["expiresAt"], APP.epoch_seconds(NOW) + 30 * 86400)
+
     def test_throttled_group_replays_only_unfinished_writes(self):
         items = [reminder(str(i)) for i in range(APP.MIN_PARALLEL_WRITES)]
         self.table.name = "fixture"

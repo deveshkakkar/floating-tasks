@@ -16,10 +16,14 @@ try:
     import boto3
     from boto3.dynamodb.types import TypeSerializer
     from botocore.config import Config
+    from botocore.exceptions import ConnectTimeoutError, ReadTimeoutError
     from boto3.dynamodb.conditions import Attr, Key
 except ModuleNotFoundError:  # Local pure-function tests do not require the AWS SDK.
     boto3 = None
     Attr = Key = None
+    SYNC_SOCKET_TIMEOUTS = ()
+else:
+    SYNC_SOCKET_TIMEOUTS = (ConnectTimeoutError, ReadTimeoutError)
 
 
 SYNC_WORKERS = 8
@@ -1413,7 +1417,12 @@ def _put_reminder(item, old):
 @cache
 def _sync_client():
     # Construct on the caller thread. Only the low-level client is shared.
-    return boto3.client("dynamodb", config=Config(max_pool_connections=SYNC_WORKERS))
+    # Bound socket waits without cutting the four standard DynamoDB attempts.
+    # Backoff and in-flight requests can still outlast the Lambda deadline.
+    return boto3.client("dynamodb", config=Config(
+        max_pool_connections=SYNC_WORKERS, connect_timeout=1, read_timeout=1.5,
+        retries={"mode": "standard", "total_max_attempts": 4},
+    ))
 
 
 class _SyncDeadline(Exception):
@@ -1439,7 +1448,11 @@ def _write_active(puts, context):
         for field in ("Item", "ExpressionAttributeValues"):
             if field in put:
                 put[field] = {k: serializer.serialize(v) for k, v in put[field].items()}
-        client.put_item(TableName=name, **put)
+        try:
+            client.put_item(TableName=name, **put)
+        except SYNC_SOCKET_TIMEOUTS as error:
+            # The server may have accepted the write before the socket timed out.
+            raise _SyncDeadline from error
 
     # Bound partial progress on failure. Join outstanding calls before the
     # exception can release the lease or any omissions can be staged.
