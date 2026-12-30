@@ -383,7 +383,9 @@ final class CloudDashboardTests: XCTestCase {
         let saved = try await save.value
         XCTAssertTrue(saved)
         XCTAssertEqual(vm.thoughts?.map(\.text), ["During load", "Original"])
-        XCTAssertTrue(vm.appendThought("Detail", to: records[0]))
+        let detail = try XCTUnwrap(vm.captureThought("Detail", following: records[0]))
+        let appended = await detail.value
+        XCTAssertTrue(appended)
         XCTAssertEqual(try file.read(), vm.thoughts)
 
         let next = model()
@@ -397,6 +399,69 @@ final class CloudDashboardTests: XCTestCase {
         XCTAssertEqual(next.thoughts, [])
         XCTAssertNil(next.thoughtError)
         XCTAssertNil(next.captureThought("Signed out"))
+    }
+
+    func testStaleDashboardRetriesAfterChangedTailAndFailedRefresh() async throws {
+        let owner = UUID()
+        account.thoughtOwner = owner
+        var writer = ThoughtStore(owner: owner)
+        defer { try? FileManager.default.removeItem(at: writer.journal) }
+        var records = try writer.read()
+        try writer.capture("Original", in: &records)
+        let page = writer.journal.appendingPathComponent("0.json")
+        let rollback = try Data(contentsOf: page)
+        try writer.append("Known", to: records[0].id, in: &records)
+        let vm = model()
+        await vm.loadThoughtsIfNeeded()
+        try writer.append("External", to: records[0].id, in: &records)
+        let stale = try XCTUnwrap(vm.captureThought("Draft"))
+        let saved = await stale.value
+        XCTAssertFalse(saved)
+        XCTAssertEqual(try writer.read(), records)
+
+        let valid = try Data(contentsOf: page)
+        try Data("bad".utf8).write(to: page)
+        let blocked = try XCTUnwrap(vm.captureThought("Draft"))
+        let overwritten = await blocked.value
+        XCTAssertFalse(overwritten)
+        XCTAssertEqual(try Data(contentsOf: page), Data("bad".utf8))
+        try rollback.write(to: page)
+        let older = try XCTUnwrap(vm.captureThought("Draft"))
+        let accepted = await older.value
+        XCTAssertFalse(accepted)
+        XCTAssertEqual(try Data(contentsOf: page), rollback)
+        XCTAssertEqual(vm.thoughts?.first?.followUps.map(\.text), ["Known"])
+        try valid.write(to: page)
+        let retry = try XCTUnwrap(vm.captureThought("Draft"))
+        let retried = await retry.value
+        XCTAssertTrue(retried)
+        let result = try writer.read()
+        XCTAssertEqual(result.map(\.text), ["Draft", "Original"])
+        XCTAssertEqual(result.last?.followUps.map(\.text), ["Known", "External"])
+    }
+
+    func testFollowUpRetryAfterAnotherWriterRollsOver() async throws {
+        let owner = UUID()
+        account.thoughtOwner = owner
+        var writer = ThoughtStore(owner: owner)
+        defer { try? FileManager.default.removeItem(at: writer.journal) }
+        var records = try writer.read()
+        for i in 0..<64 { try writer.capture("Item \(i)", in: &records) }
+        let original = records[0]
+        let vm = model()
+        await vm.loadThoughtsIfNeeded()
+        try writer.capture("Next page", in: &records)
+        let stale = try XCTUnwrap(vm.captureThought("Detail", following: original))
+        let saved = await stale.value
+        XCTAssertFalse(saved)
+        XCTAssertEqual(try writer.read(), records)
+        let retry = try XCTUnwrap(vm.captureThought("Detail", following: original))
+        let retried = await retry.value
+        XCTAssertTrue(retried)
+        let result = try writer.read()
+        XCTAssertEqual(result.first?.text, "Next page")
+        XCTAssertEqual(result[1].followUps.map(\.text), ["Detail"])
+        XCTAssertEqual(result, vm.thoughts)
     }
 
     func testDeferredReadRetriesWithoutOverwritingDamagedHistory() async throws {
