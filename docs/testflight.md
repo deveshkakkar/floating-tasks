@@ -14,6 +14,8 @@
 
 Floating Brain puts up to three tasks on your iPhone and Home Screen each day. Pick your own tasks, set a repeat schedule, or review a proposed list from a connected agent. Apple Reminders is optional.
 
+The current personal-memory pilot also includes Brain, local thought connections, dated follow-ups, and optional offline English voice capture. These features are local review flows and remain separate from task creation.
+
 ## What to Test
 
 Use made-up tasks. Include the build number, iOS version and approximate time in feedback. Redact personal details from screenshots.
@@ -24,7 +26,13 @@ Use made-up tasks. Include the build number, iOS version and approximate time in
 - **Repeat and stop.** Choose a custom interval. Complete once, retry after losing connectivity, and verify a single new occurrence. Stop the series and verify the last task stays completed.
 - **Review suggestions.** Use a test integration. Dismiss one suggestion, accept an edited task, then approve a three-task proposal. Confirm Today changes only on approval. Revoke access and check that the phone stays signed in.
 - **Accessibility.** Repeat the primary flows with VoiceOver and Accessibility Extra Large. Check labels, focus order, truncation and destructive confirmations.
+- **Capture a thought.** Use Type a thought on Today, save it, reopen it in Brain, and add a dated follow-up. Search for both the original and follow-up. Confirm the thought does not appear in Today, the widget, the agent feed, or the daily alert.
+- **Review a local connection.** Use two fictional notes with a shared project term and a dated follow-up. Open Explore connections, inspect the quoted passage and date, link the pair, keep another pair separate, undo the dismissal, and exclude one thought. Confirm all decisions survive relaunch and stay within the account.
+- **Check intent safety.** Use a positive note and a note beginning with “Do not”. Confirm the pair is not suggested automatically. Link it explicitly and confirm the owner decision is respected.
+- **Test voice only when packaged.** Tap Speak, allow access, speak a fictional note, stop, correct the transcript, and save. Test cancel, denied permission, a phone call, headset removal, backgrounding, and a second recording. Confirm no audio file remains and that typed capture works when the model is unavailable.
 
 ## Release evidence
 
 Track the commit, build number, SDK, test results, archive check, configuration environment and unresolved issues. Record the approved feedback email and review contact privately. The owner decides whether to invite external testers.
+
+The memory and voice flows still require physical-device evidence for microphone, VoiceOver, Action Button or Lock Screen Shortcut behavior, energy use, natural speech accuracy, and older-device performance. Do not describe those behaviors as verified in release notes until the evidence is recorded.

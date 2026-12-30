@@ -30,7 +30,13 @@ For Python and configuration checks only, use `python3 scripts/check.py --python
 
 In Brain, open a thought and choose **Explore connections**. The app compares original wording and dated follow-ups on this device. It shows up to five suggestions with at least two shared terms after skipping short words and common English words. Check the quoted passage and open its source before linking. The matcher skips common English negations when only one passage has them. It can still miss differences in intent.
 
-**Link thoughts** keeps both originals. **Keep separate** hides the suggestion in both directions. Unlink a saved connection or open **Kept separate** to undo a dismissal. **Exclude from connections** hides a thought from matching and hides its existing links while enabled. The thought stays searchable in Brain. These decisions are stored locally. Older builds may discard them when rewriting the local file. Exploring creates no cloud tasks, research requests or notifications.
+**Link thoughts** keeps both originals. **Keep separate** hides the suggestion in both directions. Unlink a saved connection or open **Kept separate** to undo a dismissal. **Keep private** hides a thought from matching and hides its existing links while enabled. The thought stays searchable in Brain. These decisions are stored locally. Older builds may discard them when rewriting the local file. Exploring creates no cloud tasks, research requests or notifications.
+
+## Review an idea before acting
+
+Choose **Review as a task** on a non-private thought. Edit the title and check where it will go before choosing **Create in All Tasks**. Cancel sends nothing. Each thought supports one task copy. A failed response leaves the approved title available for retry with the same ID. Changing privacy later does not remove an existing cloud copy.
+
+Open **Activity** from Today for pending saves, local connections and task receipts. Live shows at most one connection below the plan after saving or browsing thoughts. Daily digest uses the latest eligible note at the chosen local cutoff. Quiet hides the Today prompt. Pause disables automatic matching. These are in-app controls and do not schedule notifications. See the [release guide](docs/personal-memory.md).
 
 ## Run the iOS app
 
