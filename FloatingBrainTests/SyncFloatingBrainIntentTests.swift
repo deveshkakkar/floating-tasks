@@ -2,6 +2,20 @@ import XCTest
 @testable import FloatingBrain
 
 final class SyncFloatingBrainIntentTests: XCTestCase {
+    @MainActor
+    func testThoughtShortcutIsSingleUseAndCannotReplayAfterSignInOrDelay() {
+        let shortcut = ThoughtShortcut()
+        let now = Date()
+        shortcut.request(now: now)
+        XCTAssertTrue(shortcut.consume(signedIn: true, now: now))
+        XCTAssertFalse(shortcut.consume(signedIn: true, now: now))
+        shortcut.request(now: now)
+        XCTAssertFalse(shortcut.consume(signedIn: false, now: now))
+        XCTAssertFalse(shortcut.consume(signedIn: true, now: now))
+        shortcut.request(now: now)
+        XCTAssertFalse(shortcut.consume(signedIn: true, now: now.addingTimeInterval(11)))
+    }
+
     func testIntentFailsClearlyUntilSyncHandlerIsConfigured() async {
         await SyncIntentHandler.shared.clear()
 

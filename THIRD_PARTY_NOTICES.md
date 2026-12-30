@@ -13,3 +13,7 @@ When distributing dependency bundles, retain the license and copyright notices
 from those packages. When adding third-party code, documentation, fonts, or
 artwork, record its origin and applicable terms here. The app icon's provenance
 should be confirmed by the maintainer before publishing a release artifact.
+
+## Optional offline transcription
+
+Voice builds use [TinyASR](https://github.com/dkaraush/tinyasr/tree/c2e03f26442ab2e4b9e14c3919a85eede2f86d84) and its en-es-it-pt INT4 model under Apache 2.0. Upstream identifies [YODAS v3](https://huggingface.co/datasets/espnet/yodas3) as the primary training dataset. [Silero VAD](https://github.com/snakers4/silero-vad) is distributed under the MIT license. Both licenses accompany the models in the app's Voice directory.

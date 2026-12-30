@@ -43,6 +43,14 @@ Use Xcode on macOS with an iOS 17 or newer SDK. Open `FloatingBrain.xcodeproj` a
 5. Sign in and use **Add task** to save a fictional task. Check **All tasks** for the result. Use **Edit Today** to set a daily target from 1 to 10 (default 3). **Pick N for me** previews a random set of available tasks. Tap it again to reshuffle. Save updates Today, the widget and the dashboard. Cancel keeps your previous choices.
 6. To import Apple tasks, create a Reminders list named **Floating Brain**, add some sample tasks, and connect it in Settings. Review the sync behavior below before uploading.
 
+### Capture an idea
+
+Tap **Type a thought** on Today, then **Save**. Open **Brain** to search the original wording and add dated follow-ups. These notes stay local to the account on this device. They do not enter the task list, agent feed or cloud export.
+
+For offline English dictation, [prepare the TinyASR package](scripts/tinyasr/README.md#build-voice-support-in-floating-brain) before building. Tap **Speak**, allow microphone access, and tap **Stop recording** when finished. Review or correct the transcript before saving. Each recording lasts up to 45 seconds. Cancel discards the draft. Typed capture is available if microphone permission is denied or the optional model is absent.
+
+Choose **Capture Thought** in Shortcuts for an Action Button or Lock Screen shortcut, or say “Capture a thought in Floating Brain” to Siri. It opens the editor in the foreground. Recording requires tapping **Speak**. This shortcut never creates a task and discards stale or signed-out requests.
+
 ### Managing tasks and morning reminders
 
 In **All tasks**, use the menu beside a cloud task to edit its title, archive it or confirm deletion. Restore archived tasks from the archive button. Apple tasks stay under Apple Reminders control. New cloud captures no longer expire automatically. Older deployments need the [retention migration](scripts/README.md#retain-existing-cloud-tasks).

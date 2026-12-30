@@ -1,4 +1,5 @@
 import SwiftUI
+import AVFAudio
 import UniformTypeIdentifiers
 
 @MainActor
@@ -21,11 +22,20 @@ struct ContentView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     if viewModel.state.authentication == .signedIn {
-                        Button { addingThought = true } label: {
-                            Label("Capture a thought", systemImage: "square.and.pencil")
-                                .frame(maxWidth: .infinity, minHeight: 44)
+                        HStack {
+                            #if canImport(TinyASR)
+                            Button { captureMode = .voice } label: {
+                                Label("Speak", systemImage: "mic.fill")
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            #endif
+                            Button { captureMode = .text } label: {
+                                Label("Type a thought", systemImage: "square.and.pencil")
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                            }
+                            .buttonStyle(.bordered)
                         }
-                        .buttonStyle(.borderedProminent)
                         today
                     } else if viewModel.state.authentication == .signedOut {
                         Horizon().frame(width: 170, height: 124)
@@ -91,8 +101,8 @@ struct ContentView: View {
             .sheet(isPresented: $adding) {
                 AddReminderView(viewModel: viewModel).presentationDetents([.medium, .large])
             }
-            .sheet(isPresented: $addingThought) {
-                ThoughtCaptureView(viewModel: viewModel)
+            .sheet(item: $captureMode) { mode in
+                ThoughtCaptureView(viewModel: viewModel, startSpeaking: mode == .voice)
                     .presentationDetents([.medium, .large])
             }
             .sheet(isPresented: $editingToday) {
@@ -114,9 +124,24 @@ struct ContentView: View {
         }
         .tint(FloatingBrainPalette.brandPrimary)
         .id(viewModel.state.authentication)
+        .onChange(of: shortcut.requestedAt, initial: true) { _, _ in presentShortcut() }
+        .onChange(of: phase) { _, _ in presentShortcut() }
+        .onChange(of: viewModel.state.authentication) { _, _ in captureMode = nil }
     }
 
-    @State private var addingThought = false
+    private enum CaptureMode: Int, Identifiable {
+        case text, voice
+        var id: Int { rawValue }
+    }
+    @State private var captureMode: CaptureMode?
+    @ObservedObject private var shortcut = ThoughtShortcut.shared
+
+    private func presentShortcut() {
+        guard phase == .active,
+              shortcut.consume(signedIn: viewModel.state.authentication == .signedIn),
+              !adding, !editingToday, !reviewing, captureMode == nil else { return }
+        captureMode = .text
+    }
 
     private var settings: some View {
         ScrollView {
@@ -788,6 +813,14 @@ private struct BrainView: View {
 private struct ThoughtCaptureView: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var viewModel: DashboardViewModel
+    var startSpeaking = false
+    #if canImport(TinyASR)
+    @StateObject private var voice = VoiceCapture()
+    @Environment(\.scenePhase) private var phase
+    private var busy: Bool { voice.phase != .idle }
+    #else
+    private var busy: Bool { false }
+    #endif
     @State private var text = ""
     @State private var isSaving = false
     @State private var isPrivate = false
@@ -796,10 +829,30 @@ private struct ThoughtCaptureView: View {
     var body: some View {
         NavigationStack {
             Form {
+                #if canImport(TinyASR)
+                Section {
+                    switch voice.phase {
+                    case .idle:
+                        Button { focused = false; voice.start() } label: {
+                            Label("Speak", systemImage: "mic.fill")
+                        }
+                    case .starting: ProgressView("Preparing microphone…")
+                    case .recording:
+                        Button { voice.stop() } label: {
+                            Label("Stop recording", systemImage: "stop.circle.fill")
+                        }
+                    case .finishing: ProgressView("Finishing transcript…")
+                    }
+                    if let message = voice.message { Text(message).foregroundStyle(.secondary) }
+                    if !voice.preview.isEmpty { Text(voice.preview) }
+                } footer: {
+                    Text("English · Up to 45 seconds. Audio stays in memory on this device. Review the text before saving.")
+                }
+                #endif
                 Section("Capture a thought") {
                     TextEditor(text: $text)
                         .focused($focused)
-                        .onAppear { focused = true }
+                        .disabled(busy)
                         .frame(minHeight: 120)
                         .overlay(alignment: .topLeading) {
                             if text.isEmpty {
@@ -816,6 +869,28 @@ private struct ThoughtCaptureView: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
+            .onAppear {
+                #if canImport(TinyASR)
+                if startSpeaking { voice.start(); return }
+                #endif
+                focused = true
+            }
+            #if canImport(TinyASR)
+            .onChange(of: voice.result) { _, transcript in
+                if let transcript { text += (text.isEmpty ? "" : " ") + transcript }
+            }
+            .onChange(of: phase) { _, state in
+                if state == .background { voice.cancel() }
+                else if state == .inactive { voice.stop() }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { _ in voice.stop() }
+            .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) { notice in
+                if notice.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue {
+                    voice.stop()
+                }
+            }
+            .onDisappear { voice.cancel() }
+            #endif
             .navigationTitle("New thought")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -826,7 +901,7 @@ private struct ThoughtCaptureView: View {
                         if viewModel.captureThought(text, isPrivate: isPrivate) { dismiss() }
                         isSaving = false
                     }
-                    .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSaving)
+                    .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSaving || busy)
                 }
             }
         }
