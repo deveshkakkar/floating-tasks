@@ -1429,14 +1429,15 @@ class _SyncDeadline(Exception):
     """Leave time to release the lease and return a retryable response."""
 
 
-def _write_active(puts, context):
-    def check_time():
-        if context is not None and context.get_remaining_time_in_millis() <= SYNC_CLEANUP_RESERVE_MS:
-            raise _SyncDeadline
+def _check_sync_time(context):
+    if context is not None and context.get_remaining_time_in_millis() <= SYNC_CLEANUP_RESERVE_MS:
+        raise _SyncDeadline
 
+
+def _write_active(puts, context):
     if len(puts) < MIN_PARALLEL_WRITES:
         for put in puts:
-            check_time()
+            _check_sync_time(context)
             TABLE.put_item(**put)
         return
 
@@ -1458,7 +1459,7 @@ def _write_active(puts, context):
     # exception can release the lease or any omissions can be staged.
     with ThreadPoolExecutor(max_workers=SYNC_WORKERS) as pool:
         for start in range(0, len(puts), SYNC_WORKERS):
-            check_time()
+            _check_sync_time(context)
             list(pool.map(write, puts[start:start + SYNC_WORKERS]))
 
 
@@ -1572,6 +1573,7 @@ def _sync_apple(user_id, payload, context=None):
 
         last_omission = prior.get("lastOmissionId") or prior.get("lastSyncId")
         for record in missing_record_updates(records, ids, synced_at, omission_id, last_omission, stage=True):
+            _check_sync_time(context)
             ident = record["SK"].removeprefix("REMINDER#")
             touched = True
             _put_reminder(record, existing[ident])

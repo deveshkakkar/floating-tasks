@@ -434,6 +434,43 @@ class SyncTests(unittest.TestCase):
             self.assertEqual(row["appleRevision"], 1)
             self.assertEqual(row["expiresAt"], APP.epoch_seconds(NOW) + 30 * 86400)
 
+    def test_mixed_upload_stops_after_last_group_before_staging_omissions(self):
+        self.sync("seed", [reminder("a"), reminder("b")])
+        self.sync("one", [reminder("b")])
+        self.sync("two")
+        items = [reminder(str(i)) for i in range(APP.MIN_PARALLEL_WRITES)]
+        done = [reminder("finished", True)]
+        self.table.name = "fixture"
+        serializer = Mock()
+        serializer.serialize.side_effect = lambda value: value
+        client = Mock()
+        client.put_item.side_effect = lambda TableName, **put: self.table.put_item(**put)
+        context = Mock()
+        context.get_remaining_time_in_millis.side_effect = lambda: (
+            500 if client.put_item.call_count == len(items) else 15000)
+        with patch.object(APP, "_sync_client", return_value=client), \
+                patch.object(APP, "TypeSerializer", return_value=serializer, create=True):
+            self.request("POST /reminders/sync", {
+                "syncId": "three", "listName": "Floating Brain", "generatedAt": LATE,
+                "items": items, "completedItems": done,
+            }, expected=503, context=context)
+        self.assertEqual(client.put_item.call_count, len(items))
+        self.assertEqual(self.rows[STATE]["syncLeaseUntil"], 0)
+        self.assertEqual(self.rows[STATE]["lastSyncId"], "two")
+        self.assertEqual(self.rows[STATE]["pendingUpload"]["id"], "three")
+        self.assertEqual(self.rows[key("a")]["missingSyncCount"], 2)
+        self.assertEqual(self.rows[key("b")]["missingSyncCount"], 1)
+        self.archive.put_object.assert_called_once()
+        with patch.object(APP, "now_iso", return_value="2026-10-08T01:01:00Z"):
+            self.sync("retry", items, done, generated=NOW)
+        self.assertEqual(self.rows[key("a")]["status"], "DELETED")
+        self.assertEqual(self.rows[key("b")]["status"], "ACTIVE")
+        self.assertEqual(self.rows[key("b")]["missingSyncCount"], 2)
+        self.assertEqual(self.rows[key("finished")]["status"], "COMPLETED")
+        self.assertEqual(self.archive.put_object.call_count, 2)
+        for item in items:
+            self.assertEqual(self.rows[key(item["externalId"])]["appleRevision"], 1)
+
     def test_serial_write_stops_at_cleanup_reserve(self):
         context = Mock()
         context.get_remaining_time_in_millis.return_value = APP.SYNC_CLEANUP_RESERVE_MS
