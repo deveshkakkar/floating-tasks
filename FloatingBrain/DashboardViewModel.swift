@@ -307,17 +307,20 @@ final class DashboardViewModel: ObservableObject {
 
     func processWidgetCompletions() async {
         guard state.authentication == .signedIn else { return }
-        let activeSession = sessionID
-        let events = widgetStore.pendingCompletions.filter { $0.sessionID == activeSession }
+        let current = session
+        let events = widgetStore.pendingCompletions.filter { $0.sessionID == sessionID }
+        var needsSchedule = false
         for event in events {
-            guard sessionID == activeSession, state.authentication == .signedIn else { return }
+            guard !Task.isCancelled else { break }
             if dailyTasks.first(where: { $0.id == event.taskID })?.completed != true {
-                await complete(id: event.taskID, source: event.source)
+                let completed = await complete(id: event.taskID, source: event.source, refreshMorning: false)
+                guard current == session, event.sessionID == sessionID, state.authentication == .signedIn else { return }
+                guard completed else { continue }
+                needsSchedule = true
             }
-            if completionErrors[event.taskID] == nil {
-                widgetStore.removeCompletions(ids: [event.id])
-            }
+            widgetStore.removeCompletions(ids: [event.id])
         }
+        if needsSchedule { await scheduleMorning() }
         if !events.isEmpty { WidgetCenter.shared.reloadAllTimelines() }
     }
 
@@ -656,8 +659,9 @@ final class DashboardViewModel: ObservableObject {
         await complete(id: task.id, source: task.source)
     }
 
-    private func complete(id: String, source: String?) async {
-        guard state.authentication == .signedIn, completing.insert(id).inserted else { return }
+    @discardableResult
+    private func complete(id: String, source: String?, refreshMorning: Bool = true) async -> Bool {
+        guard state.authentication == .signedIn, completing.insert(id).inserted else { return false }
         let current = session
         defer { if current == session { completing.remove(id) } }
         completionErrors[id] = nil
@@ -669,11 +673,11 @@ final class DashboardViewModel: ObservableObject {
                     try await syncService.completeReminder(withID: id)
                 } catch ReminderSyncAPIError.completeInAppleReminders where source == nil {
                     // Legacy selections omit origin. The completion endpoint rejects Apple IDs.
-                    guard current == session else { return }
+                    guard current == session else { return false }
                     try await reminderService.completeReminder(withID: id)
                 }
             }
-            guard current == session else { return }
+            guard current == session else { return false }
             if let index = allTasks.firstIndex(where: { $0.id == id }) {
                 allTasks[index].completed = true
             }
@@ -682,11 +686,13 @@ final class DashboardViewModel: ObservableObject {
                 updated.pendingCompletions = (updated.pendingCompletions ?? []).union([id])
                 publish(updated)
             }
-            await scheduleMorning()
+            if refreshMorning { await scheduleMorning() }
+            return true
         } catch {
-            guard current == session else { return }
+            guard current == session else { return false }
             handleSessionError(error)
             completionErrors[id] = error.localizedDescription
+            return false
         }
     }
 
