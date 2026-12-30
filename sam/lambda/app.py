@@ -487,16 +487,20 @@ def daily_selection_item(user_id, date_key, generated_at, reminders, recent_sele
 
 
 def _query_all_reminders(table, partition_key, *, consistent=False):
-    items = []
+    return list(_iter_reminders(table, partition_key, consistent=consistent))
+
+
+def _iter_reminders(table, partition_key, *, consistent=False):
     query = {"KeyConditionExpression": Key("PK").eq(partition_key) & Key("SK").begins_with("REMINDER#")}
     if consistent:
         query["ConsistentRead"] = True
     while True:
         result = table.query(**query)
-        items.extend(result.get("Items", []))
+        yield from result.get("Items", [])
         last_key = result.get("LastEvaluatedKey")
+        del result
         if not last_key:
-            return items
+            return
         query["ExclusiveStartKey"] = last_key
 
 
@@ -788,7 +792,7 @@ def archived_handler(event, _context):
     if not user_id:
         return response(401, {"error": "unauthorized"})
 
-    records = _query_all_reminders(TABLE, f"USER#{user_id}")
+    records = _iter_reminders(TABLE, f"USER#{user_id}")
     return response(200, {"items": deleted_reminder_items(records)})
 
 
