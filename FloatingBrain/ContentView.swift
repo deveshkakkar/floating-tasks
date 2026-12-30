@@ -797,6 +797,7 @@ private struct ThoughtCaptureView: View {
             Form {
                 Section("Capture a thought") {
                     TextEditor(text: $text)
+                        .disabled(isSaving)
                         .focused($focused)
                         .onAppear { focused = true }
                         .frame(minHeight: 120)
@@ -814,15 +815,19 @@ private struct ThoughtCaptureView: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
+            .interactiveDismissDisabled(isSaving)
             .navigationTitle("New thought")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(isSaving) }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
+                    Button(isSaving ? "Saving…" : "Save") {
+                        guard !isSaving, let save = viewModel.captureThought(text) else { return }
                         isSaving = true
-                        if viewModel.captureThought(text) { dismiss() }
-                        isSaving = false
+                        Task {
+                            if await save.value { dismiss() }
+                            else { isSaving = false }
+                        }
                     }
                     .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSaving)
                 }
@@ -836,6 +841,7 @@ private struct ThoughtDetailView: View {
     @ObservedObject var viewModel: DashboardViewModel
     let thought: ThoughtRecord
     @State private var followUp = ""
+    @State private var isSaving = false
 
     var body: some View {
         NavigationStack {
@@ -858,18 +864,22 @@ private struct ThoughtDetailView: View {
                         }
                     }
                     TextField("Add a follow-up thought", text: $followUp, axis: .vertical)
-                    Button("Save follow-up") {
-                        if viewModel.appendThought(followUp, to: thought) {
-                            followUp = ""
-                            dismiss()
+                        .disabled(isSaving)
+                    Button(isSaving ? "Saving…" : "Save follow-up") {
+                        guard !isSaving, let save = viewModel.captureThought(followUp, following: thought) else { return }
+                        isSaving = true
+                        Task {
+                            if await save.value { dismiss() }
+                            else { isSaving = false }
                         }
                     }
-                    .disabled(followUp.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(isSaving || followUp.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
+            .interactiveDismissDisabled(isSaving)
             .navigationTitle("Thought")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() }.disabled(isSaving) } }
         }
     }
 }

@@ -345,39 +345,155 @@ final class CloudDashboardTests: XCTestCase {
     func testCaptureBeforeBrowsingPreservesOfflineHistory() async throws {
         let owner = UUID()
         account.thoughtOwner = owner
-        let file = ThoughtStore(owner: owner)
-        defer { try? FileManager.default.removeItem(at: file.file) }
+        var file = ThoughtStore(owner: owner)
+        defer {
+            try? FileManager.default.removeItem(at: file.file)
+            try? FileManager.default.removeItem(at: file.journal)
+        }
+        try FileManager.default.createDirectory(at: file.file.deletingLastPathComponent(), withIntermediateDirectories: true)
         let original = ThoughtRecord(text: "Original")
-        try file.write([original])
+        try JSONEncoder().encode([original]).write(to: file.file)
         let vm = model()
         XCTAssertNil(vm.thoughts)
-        XCTAssertTrue(vm.captureThought("New"))
+        let save = try XCTUnwrap(vm.captureThought("New"))
+        XCTAssertNil(vm.captureThought("New"))
+        let saved = await save.value
+        XCTAssertTrue(saved)
         await vm.loadThoughtsIfNeeded()
         XCTAssertEqual(vm.thoughts?.map(\.text), ["New", "Original"])
         XCTAssertEqual(try file.read(), vm.thoughts)
         vm.signOut()
         XCTAssertEqual(vm.thoughts, [])
-        XCTAssertFalse(vm.captureThought("Signed out"))
+        XCTAssertNil(vm.captureThought("Signed out"))
+    }
+
+    func testCaptureJoinsDeferredReadAndSignOutInvalidatesSave() async throws {
+        let owner = UUID()
+        account.thoughtOwner = owner
+        var file = ThoughtStore(owner: owner)
+        defer { try? FileManager.default.removeItem(at: file.journal) }
+        var records = try file.read()
+        try file.capture("Original", in: &records)
+        let vm = model()
+        let save = Task { @MainActor in
+            XCTAssertNil(vm.thoughts)
+            let pending = try XCTUnwrap(vm.captureThought("During load"))
+            XCTAssertNil(vm.captureThought("Duplicate"))
+            return await pending.value
+        }
+        await vm.loadThoughtsIfNeeded()
+        let saved = try await save.value
+        XCTAssertTrue(saved)
+        XCTAssertEqual(vm.thoughts?.map(\.text), ["During load", "Original"])
+        let detail = try XCTUnwrap(vm.captureThought("Detail", following: records[0]))
+        let appended = await detail.value
+        XCTAssertTrue(appended)
+        XCTAssertEqual(try file.read(), vm.thoughts)
+
+        let next = model()
+        let pending = try XCTUnwrap(next.captureThought("Wrong account"))
+        let signOut = Task { @MainActor in next.signOut() }
+        await next.loadThoughtsIfNeeded()
+        await signOut.value
+        let committed = await pending.value
+        XCTAssertFalse(committed)
+        XCTAssertEqual(try file.read(), vm.thoughts)
+        XCTAssertEqual(next.thoughts, [])
+        XCTAssertNil(next.thoughtError)
+        XCTAssertNil(next.captureThought("Signed out"))
+    }
+
+    func testStaleDashboardRetriesAfterChangedTailAndFailedRefresh() async throws {
+        let owner = UUID()
+        account.thoughtOwner = owner
+        var writer = ThoughtStore(owner: owner)
+        defer { try? FileManager.default.removeItem(at: writer.journal) }
+        var records = try writer.read()
+        try writer.capture("Original", in: &records)
+        let page = writer.journal.appendingPathComponent("0.json")
+        let rollback = try Data(contentsOf: page)
+        try writer.append("Known", to: records[0].id, in: &records)
+        let vm = model()
+        await vm.loadThoughtsIfNeeded()
+        try writer.append("External", to: records[0].id, in: &records)
+        let stale = try XCTUnwrap(vm.captureThought("Draft"))
+        let saved = await stale.value
+        XCTAssertFalse(saved)
+        XCTAssertEqual(try writer.read(), records)
+
+        let valid = try Data(contentsOf: page)
+        try Data("bad".utf8).write(to: page)
+        let blocked = try XCTUnwrap(vm.captureThought("Draft"))
+        let overwritten = await blocked.value
+        XCTAssertFalse(overwritten)
+        XCTAssertEqual(try Data(contentsOf: page), Data("bad".utf8))
+        try rollback.write(to: page)
+        let older = try XCTUnwrap(vm.captureThought("Draft"))
+        let accepted = await older.value
+        XCTAssertFalse(accepted)
+        XCTAssertEqual(try Data(contentsOf: page), rollback)
+        XCTAssertEqual(vm.thoughts?.first?.followUps.map(\.text), ["Known"])
+        try valid.write(to: page)
+        let retry = try XCTUnwrap(vm.captureThought("Draft"))
+        let retried = await retry.value
+        XCTAssertTrue(retried)
+        let result = try writer.read()
+        XCTAssertEqual(result.map(\.text), ["Draft", "Original"])
+        XCTAssertEqual(result.last?.followUps.map(\.text), ["Known", "External"])
+    }
+
+    func testFollowUpRetryAfterAnotherWriterRollsOver() async throws {
+        let owner = UUID()
+        account.thoughtOwner = owner
+        var writer = ThoughtStore(owner: owner)
+        defer { try? FileManager.default.removeItem(at: writer.journal) }
+        var records = try writer.read()
+        for i in 0..<64 { try writer.capture("Item \(i)", in: &records) }
+        let original = records[0]
+        let vm = model()
+        await vm.loadThoughtsIfNeeded()
+        try writer.capture("Next page", in: &records)
+        let stale = try XCTUnwrap(vm.captureThought("Detail", following: original))
+        let saved = await stale.value
+        XCTAssertFalse(saved)
+        XCTAssertEqual(try writer.read(), records)
+        let retry = try XCTUnwrap(vm.captureThought("Detail", following: original))
+        let retried = await retry.value
+        XCTAssertTrue(retried)
+        let result = try writer.read()
+        XCTAssertEqual(result.first?.text, "Next page")
+        XCTAssertEqual(result[1].followUps.map(\.text), ["Detail"])
+        XCTAssertEqual(result, vm.thoughts)
     }
 
     func testDeferredReadRetriesWithoutOverwritingDamagedHistory() async throws {
         let owner = UUID()
         account.thoughtOwner = owner
         let file = ThoughtStore(owner: owner)
-        defer { try? FileManager.default.removeItem(at: file.file) }
-        try file.write([])
+        defer {
+            try? FileManager.default.removeItem(at: file.file)
+            try? FileManager.default.removeItem(at: file.journal)
+        }
+        try FileManager.default.createDirectory(at: file.file.deletingLastPathComponent(), withIntermediateDirectories: true)
         let damaged = Data("bad json".utf8)
         try damaged.write(to: file.file)
         let vm = model()
         XCTAssertNil(vm.thoughtError)
         await vm.loadThoughtsIfNeeded()
         XCTAssertNotNil(vm.thoughtError)
-        XCTAssertFalse(vm.captureThought("Keep this draft"))
+        let attempt = try XCTUnwrap(vm.captureThought("Keep this draft"))
+        let saved = await attempt.value
+        XCTAssertFalse(saved)
         XCTAssertEqual(try Data(contentsOf: file.file), damaged)
         try FileManager.default.removeItem(at: file.file)
         await vm.loadThoughtsIfNeeded()
         XCTAssertEqual(vm.thoughts, [])
         XCTAssertNil(vm.thoughtError)
+        let retry = try XCTUnwrap(vm.captureThought("Keep this draft"))
+        let retried = await retry.value
+        XCTAssertTrue(retried)
+        var reopened = file
+        XCTAssertEqual(try reopened.read().map(\.text), ["Keep this draft"])
     }
 
     private func selection(date: String = "2026-12-24") -> DailySelectionResponse {

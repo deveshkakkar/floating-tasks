@@ -572,9 +572,11 @@ final class DashboardViewModel: ObservableObject {
     private var thoughtStore: ThoughtStore?
     @Published private(set) var thoughtError: String?
 
-    private var thoughtRead: Task<[ThoughtRecord], Error>?
+    private var pendingThoughtCapture: UUID?
+    private var thoughtRead: Task<(ThoughtStore, [ThoughtRecord]), Error>?
 
     private func configureThoughtStore(_ owner: UUID?) {
+        pendingThoughtCapture = nil
         thoughtRead?.cancel()
         thoughtRead = nil
         thoughtStore = nil
@@ -586,15 +588,27 @@ final class DashboardViewModel: ObservableObject {
     }
 
     func loadThoughtsIfNeeded() async {
-        guard thoughts == nil, thoughtRead == nil, let thoughtStore else { return }
-        let read = Task.detached(priority: .userInitiated) { try thoughtStore.read() }
+        guard thoughts == nil || thoughtError != nil, let thoughtStore else { return }
+        let read = thoughtRead ?? Task.detached(priority: .userInitiated) { [previous = thoughts] in
+            var store = thoughtStore
+            let records = try store.read()
+            // A compatible writer can only prepend captures and append follow-ups.
+            if let previous, !records.suffix(previous.count).elementsEqual(previous, by: { new, old in
+                new.id == old.id && new.text == old.text && new.capturedAt == old.capturedAt
+                    && new.followUps.starts(with: old.followUps)
+            }) {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            return (store, records)
+        }
         thoughtRead = read
         let result = await read.result
-        // A save or account change can supersede even a completed read awaiting publication.
+        // Only the first waiter for the current account publishes the snapshot.
         guard thoughtRead == read else { return }
         thoughtRead = nil
         switch result {
-        case .success(let records):
+        case .success(let (store, records)):
+            self.thoughtStore = store
             thoughts = records
             thoughtError = nil
         case .failure:
@@ -602,17 +616,19 @@ final class DashboardViewModel: ObservableObject {
         }
     }
 
-    private func updateThoughts(_ change: (inout [ThoughtRecord]) -> Bool) -> Bool {
-        guard state.authentication == .signedIn, let thoughtStore else {
+    private func saveThought(_ text: String, following thought: ThoughtRecord?) -> Bool {
+        guard state.authentication == .signedIn, var store = thoughtStore else {
             thoughtError = "Sign in again to save thoughts."
             return false
         }
-        thoughtRead?.cancel()
-        thoughtRead = nil
+        guard var records = thoughts else { return false }
         do {
-            var records = try thoughtStore.read()
-            guard change(&records) else { return false }
-            try thoughtStore.write(records)
+            if let thought {
+                try store.append(text, to: thought.id, in: &records)
+            } else {
+                try store.capture(text, in: &records)
+            }
+            thoughtStore = store
             thoughts = records
             thoughtError = nil
             return true
@@ -622,20 +638,24 @@ final class DashboardViewModel: ObservableObject {
         }
     }
 
-    func captureThought(_ text: String) -> Bool {
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
-        return updateThoughts { records in
-            records.insert(ThoughtRecord(text: text), at: 0)
-            return true
+    // Reserve the save synchronously at the tap, before the main actor can switch accounts.
+    func captureThought(_ text: String, following thought: ThoughtRecord? = nil) -> Task<Bool, Never>? {
+        guard pendingThoughtCapture == nil,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        guard state.authentication == .signedIn, thoughtStore != nil else {
+            thoughtError = "Sign in again to save thoughts."
+            return nil
         }
-    }
-
-    func appendThought(_ text: String, to thought: ThoughtRecord) -> Bool {
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
-        return updateThoughts { records in
-            guard let index = records.firstIndex(where: { $0.id == thought.id }) else { return false }
-            records[index].followUps.append(ThoughtFollowUp(text: text))
-            return true
+        let request = UUID()
+        pendingThoughtCapture = request
+        return Task {
+            guard pendingThoughtCapture == request else { return false }
+            await loadThoughtsIfNeeded()
+            guard pendingThoughtCapture == request else { return false }
+            defer { pendingThoughtCapture = nil }
+            // A failed refresh leaves the last good list visible, but never writable.
+            guard !Task.isCancelled, thoughtError == nil else { return false }
+            return saveThought(text, following: thought)
         }
     }
 
