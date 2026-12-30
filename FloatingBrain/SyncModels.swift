@@ -297,6 +297,7 @@ struct TodayDraft {
     let previousIds: [String]
     let options: [DailyTask]
     let pinnedIDs: [String]
+    private let activeIDs: [String]
     private let originalTarget: Int
     private(set) var target: Int
     private(set) var selected: [String]
@@ -305,13 +306,23 @@ struct TodayDraft {
         date = snapshot.selectionDate
         previousIds = snapshot.tasks.map(\.id)
         var seen = Set<String>()
-        let checked = snapshot.tasks.filter(\.completed)
-        let available = active.filter { !$0.completed && !$0.isSnoozed() && $0.eligibleToday != false }.map {
-            DailyTask(id: $0.id, text: $0.text, priority: $0.priority, source: $0.source,
-                      pinned: $0.recurrence?.alwaysInclude == true)
+        var choices = snapshot.tasks.filter { $0.completed && seen.insert($0.id).inserted }
+        var pins = choices.filter(\.pinned).map(\.id)
+        var eligible = [String]()
+        for reminder in active {
+            guard !reminder.completed, reminder.eligibleToday != false, !reminder.isSnoozed(),
+                  seen.insert(reminder.id).inserted else { continue }
+            let pinned = reminder.recurrence?.alwaysInclude == true
+            choices.append(DailyTask(id: reminder.id, text: reminder.text, priority: reminder.priority,
+                                     source: reminder.source, pinned: pinned))
+            if pinned {
+                pins.append(reminder.id)
+            } else {
+                eligible.append(reminder.id)
+            }
         }
-        options = (checked + available).filter { seen.insert($0.id).inserted }
-        let pins = options.filter(\.pinned).map(\.id)
+        options = choices
+        activeIDs = eligible
         pinnedIDs = pins
         let limit = max(1, pins.count, min(Self.maximum, snapshot.targetCount ?? 3))
         originalTarget = snapshot.targetCount ?? 3
@@ -320,7 +331,6 @@ struct TodayDraft {
         selected = pins + others.prefix(limit - pins.count)
     }
 
-    var activeIDs: [String] { options.filter { !$0.completed && !$0.pinned }.map(\.id) }
     var minimum: Int { max(1, pinnedIDs.count) }
     var pickCount: Int { min(target, pinnedIDs.count + activeIDs.count) }
     var canSave: Bool { !selected.isEmpty || (options.isEmpty && previousIds.isEmpty && target != originalTarget) }
@@ -340,11 +350,22 @@ struct TodayDraft {
     }
 
     mutating func shuffle() {
-        let pool = activeIDs.shuffled()
-        let spaces = target - pinnedIDs.count
-        var next = pinnedIDs + pool.prefix(spaces)
-        if spaces > 0 && pool.count > spaces && Set(next) == Set(selected) {
-            next[next.count - 1] = pool[spaces]
+        let spaces = min(target - pinnedIDs.count, activeIDs.count)
+        // Partial Fisher-Yates. Record only the displaced indices so the cached pool stays shared.
+        var swaps = [Int: Int]()
+        func draw(_ index: Int) -> String {
+            let other = Int.random(in: index..<activeIDs.count)
+            let picked = swaps[other] ?? other
+            swaps[other] = swaps[index] ?? index
+            return activeIDs[picked]
+        }
+
+        var next = pinnedIDs
+        for index in 0..<spaces {
+            next.append(draw(index))
+        }
+        if spaces > 0 && spaces < activeIDs.count && Set(next) == Set(selected) {
+            next[next.count - 1] = draw(spaces)
         }
         selected = next
     }

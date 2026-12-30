@@ -249,10 +249,38 @@ extension SyncModelsTests {
         draft.resize(1)
         XCTAssertEqual(draft.target, 2)
         XCTAssertEqual(draft.selected, ["done", "1"])
+        draft.shuffle()
+        XCTAssertEqual(draft.selected, ["done", "1"])
         draft.resize(10)
         draft.shuffle()
         XCTAssertEqual(draft.selected.count, 8)
         XCTAssertEqual(snapshot.tasks.count, 1)
+    }
+
+    func testShuffleUsesUniqueEligibleOptionsAfterResize() {
+        let snapshot = DailySnapshot(sessionID: UUID(), selectionDate: "2026-12-28", updatedAt: Date(),
+            tasks: [DailyTask(id: "done", text: "Done", completed: true), DailyTask(id: "b", text: "B")])
+        var active = ["a", "b", "a", "done", "later", "closed", "c"].map {
+            SyncReminder(externalID: $0, text: $0, completed: false, createdAt: nil, modifiedAt: nil, dueAt: nil, priority: 0)
+        }
+        active[4].snoozedUntil = .distantFuture
+        active[5].completed = true
+        var draft = TodayDraft(snapshot: snapshot, active: active)
+        XCTAssertEqual(draft.selected, ["done", "b"])
+        draft.resize(2)
+        XCTAssertEqual(draft.pickCount, 2)
+        for _ in 0..<30 {
+            let previous = Set(draft.selected)
+            draft.shuffle()
+            XCTAssertEqual(draft.selected.count, 2)
+            XCTAssertEqual(Set(draft.selected).count, 2)
+            XCTAssertTrue(Set(draft.selected).isSubset(of: ["a", "b", "c"]))
+            XCTAssertNotEqual(Set(draft.selected), previous)
+        }
+        draft.resize(10)
+        XCTAssertEqual(draft.pickCount, 3)
+        draft.shuffle()
+        XCTAssertEqual(Set(draft.selected), ["a", "b", "c"])
     }
 
     func testSmallAndLargeTargetAndLegacyDefault() {
