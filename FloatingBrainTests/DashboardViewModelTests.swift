@@ -340,6 +340,82 @@ final class CloudDashboardTests: XCTestCase {
                            syncService: cloud, authenticationSession: account, widgetStore: store)
     }
 
+    func testCaptureBeforeBrowsingPreservesOfflineHistory() async throws {
+        let owner = UUID()
+        account.thoughtOwner = owner
+        var file = ThoughtStore(owner: owner)
+        defer {
+            try? FileManager.default.removeItem(at: file.file)
+            try? FileManager.default.removeItem(at: file.journal)
+        }
+        try FileManager.default.createDirectory(at: file.file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let original = ThoughtRecord(text: "Original")
+        try JSONEncoder().encode([original]).write(to: file.file)
+        let vm = model()
+        XCTAssertNil(vm.thoughts)
+        XCTAssertTrue(vm.captureThought("New"))
+        await vm.loadThoughtsIfNeeded()
+        XCTAssertEqual(vm.thoughts?.map(\.text), ["New", "Original"])
+        XCTAssertEqual(try file.read(), vm.thoughts)
+        vm.signOut()
+        XCTAssertEqual(vm.thoughts, [])
+        XCTAssertFalse(vm.captureThought("Signed out"))
+    }
+
+    func testSaveAndSignOutSupersedeDeferredThoughtReads() async throws {
+        let owner = UUID()
+        account.thoughtOwner = owner
+        var file = ThoughtStore(owner: owner)
+        defer { try? FileManager.default.removeItem(at: file.journal) }
+        var records = try file.read()
+        try file.capture("Original", in: &records)
+        let vm = model()
+        // Queue the save on this actor before suspending for the detached read.
+        let save = Task { @MainActor in
+            XCTAssertNil(vm.thoughts)
+            XCTAssertTrue(vm.captureThought("During load"))
+        }
+        await vm.loadThoughtsIfNeeded()
+        await save.value
+        XCTAssertEqual(vm.thoughts?.map(\.text), ["During load", "Original"])
+        XCTAssertTrue(vm.appendThought("Detail", to: records[0]))
+        XCTAssertEqual(try file.read(), vm.thoughts)
+
+        let next = model()
+        let signOut = Task { @MainActor in
+            XCTAssertNil(next.thoughts)
+            next.signOut()
+        }
+        await next.loadThoughtsIfNeeded()
+        await signOut.value
+        XCTAssertEqual(next.thoughts, [])
+        XCTAssertNil(next.thoughtError)
+        XCTAssertFalse(next.captureThought("Signed out"))
+    }
+
+    func testDeferredReadRetriesWithoutOverwritingDamagedHistory() async throws {
+        let owner = UUID()
+        account.thoughtOwner = owner
+        let file = ThoughtStore(owner: owner)
+        defer {
+            try? FileManager.default.removeItem(at: file.file)
+            try? FileManager.default.removeItem(at: file.journal)
+        }
+        try FileManager.default.createDirectory(at: file.file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let damaged = Data("bad json".utf8)
+        try damaged.write(to: file.file)
+        let vm = model()
+        XCTAssertNil(vm.thoughtError)
+        await vm.loadThoughtsIfNeeded()
+        XCTAssertNotNil(vm.thoughtError)
+        XCTAssertFalse(vm.captureThought("Keep this draft"))
+        XCTAssertEqual(try Data(contentsOf: file.file), damaged)
+        try FileManager.default.removeItem(at: file.file)
+        await vm.loadThoughtsIfNeeded()
+        XCTAssertEqual(vm.thoughts, [])
+        XCTAssertNil(vm.thoughtError)
+    }
+
     private func selection(date: String = "2026-12-24") -> DailySelectionResponse {
         DailySelectionResponse(date: date, generatedAt: Date(), items: [
             DailySelectionItem(slot: 1, source: "SHARE_EXTENSION", completed: false, externalID: "one", text: "Cloud", priority: 0),
@@ -837,6 +913,7 @@ final class CloudDashboardTests: XCTestCase {
 }
 
 private final class TestSession: AuthenticationSession {
+    var thoughtOwner: UUID?
     var sessionID: UUID? = UUID()
     var state: AuthenticationState = .signedIn
     var locked = false

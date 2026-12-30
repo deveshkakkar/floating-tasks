@@ -53,7 +53,7 @@ struct ThoughtFollowUp: Codable, Equatable, Identifiable {
 
 // The app's main-actor dashboard is the sole writer. Load before editing.
 // Keep the original array immutable and commit one bounded page of edits at a time.
-final class ThoughtStore {
+struct ThoughtStore: Sendable {
     private enum Edit: Codable {
         case capture(ThoughtRecord)
         case followUp(UUID, ThoughtFollowUp)
@@ -61,11 +61,11 @@ final class ThoughtStore {
 
     private static let pageSize = 64
     let file: URL
-    private var journal: URL { file.deletingPathExtension().appendingPathExtension("edits") }
+    var journal: URL { file.deletingPathExtension().appendingPathExtension("edits") }
     private var page = 0
     private var tail: [Edit] = []
     private var committed: Data?
-    private(set) var loaded = false
+    private var loaded = false
     private var legacyDate: Date?
 
     init(owner: UUID, directory: URL = .applicationSupportDirectory) {
@@ -85,11 +85,12 @@ final class ThoughtStore {
         journal.appendingPathComponent("\(number).json")
     }
 
-    func read() throws -> [ThoughtRecord] {
+    mutating func read() throws -> [ThoughtRecord] {
         loaded = false
         let decoder = JSONDecoder()
         legacyDate = try legacyModification()
         var records = legacyDate == nil ? [] : try decoder.decode([ThoughtRecord].self, from: Data(contentsOf: file))
+        try Task.checkCancellation()
         let names: [String]
         do { names = try FileManager.default.contentsOfDirectory(atPath: journal.path) }
         catch CocoaError.fileReadNoSuchFile { names = [] }
@@ -107,6 +108,7 @@ final class ThoughtStore {
                 guard indices.updateValue(index, forKey: record.id) == nil else { throw CocoaError(.fileReadCorruptFile) }
             }
             for number in 0..<pages.count {
+                try Task.checkCancellation()
                 let url = pageURL(number)
                 guard pages.contains(url.lastPathComponent) else { throw CocoaError(.fileReadCorruptFile) }
                 let data = try Data(contentsOf: url)
@@ -137,7 +139,7 @@ final class ThoughtStore {
         return records
     }
 
-    private func commit(_ edit: Edit) throws {
+    private mutating func commit(_ edit: Edit) throws {
         guard loaded, try legacyModification() == legacyDate else { throw CocoaError(.fileWriteUnknown) }
         if let committed {
             guard try Data(contentsOf: pageURL(page)) == committed else { throw CocoaError(.fileWriteUnknown) }
@@ -160,13 +162,13 @@ final class ThoughtStore {
         committed = data
     }
 
-    func capture(_ text: String, in records: inout [ThoughtRecord]) throws {
+    mutating func capture(_ text: String, in records: inout [ThoughtRecord]) throws {
         let record = ThoughtRecord(text: text)
         try commit(.capture(record))
         records.insert(record, at: 0)
     }
 
-    func append(_ text: String, to id: UUID, in records: inout [ThoughtRecord]) throws {
+    mutating func append(_ text: String, to id: UUID, in records: inout [ThoughtRecord]) throws {
         guard let index = records.firstIndex(where: { $0.id == id }) else { throw CocoaError(.fileReadNoSuchFile) }
         let item = ThoughtFollowUp(text: text)
         try commit(.followUp(id, item))

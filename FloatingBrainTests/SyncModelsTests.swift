@@ -258,8 +258,8 @@ extension SyncModelsTests {
     func testThoughtFilesAreIsolatedAndKeepOriginal() throws {
         let dir = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let first = ThoughtStore(owner: UUID(), directory: dir)
-        let second = ThoughtStore(owner: UUID(), directory: dir)
+        var first = ThoughtStore(owner: UUID(), directory: dir)
+        var second = ThoughtStore(owner: UUID(), directory: dir)
         var thought = ThoughtRecord(text: "An idea")
         thought.followUps.append(ThoughtFollowUp(text: "More detail"))
         XCTAssertTrue(thought.matches(" IDEA "))
@@ -281,7 +281,7 @@ extension SyncModelsTests {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let owner = UUID()
-        let store = ThoughtStore(owner: owner, directory: dir)
+        var store = ThoughtStore(owner: owner, directory: dir)
         let original = ThoughtRecord(text: "Original")
         let legacy = try JSONEncoder().encode([original, ThoughtRecord(text: "Older")])
         try legacy.write(to: store.file)
@@ -295,8 +295,10 @@ extension SyncModelsTests {
         XCTAssertEqual(records.first?.followUps.map(\.text), ["First", "Second"])
         XCTAssertEqual(records[65].followUps.first?.text, "Legacy detail")
         XCTAssertEqual(try Data(contentsOf: store.file), legacy)
-        XCTAssertEqual(try ThoughtStore(owner: owner, directory: dir).read(), records)
-        XCTAssertTrue(try ThoughtStore(owner: UUID(), directory: dir).read().isEmpty)
+        var reopened = ThoughtStore(owner: owner, directory: dir)
+        var other = ThoughtStore(owner: UUID(), directory: dir)
+        XCTAssertEqual(try reopened.read(), records)
+        XCTAssertTrue(try other.read().isEmpty)
         let journal = store.file.deletingPathExtension().appendingPathExtension("edits")
         try FileManager.default.removeItem(at: journal.appendingPathComponent("0.json"))
         XCTAssertThrowsError(try store.read())
@@ -306,8 +308,8 @@ extension SyncModelsTests {
         let dir = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
         let owner = UUID()
-        let first = ThoughtStore(owner: owner, directory: dir)
-        let stale = ThoughtStore(owner: owner, directory: dir)
+        var first = ThoughtStore(owner: owner, directory: dir)
+        var stale = ThoughtStore(owner: owner, directory: dir)
         var records = try first.read()
         var other = try stale.read()
         try first.capture("Saved", in: &records)
