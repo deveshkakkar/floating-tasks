@@ -5,19 +5,30 @@ import json
 import os
 import random
 import re
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from functools import cache
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 try:
     import boto3
+    from boto3.dynamodb.types import TypeSerializer
+    from botocore.config import Config
+    from botocore.exceptions import ConnectTimeoutError, ReadTimeoutError
     from boto3.dynamodb.conditions import Attr, Key
 except ModuleNotFoundError:  # Local pure-function tests do not require the AWS SDK.
     boto3 = None
     Attr = Key = None
+    SYNC_SOCKET_TIMEOUTS = ()
+else:
+    SYNC_SOCKET_TIMEOUTS = (ConnectTimeoutError, ReadTimeoutError)
 
 
+SYNC_WORKERS = 8
+MIN_PARALLEL_WRITES = 16
+SYNC_CLEANUP_RESERVE_MS = 1000
 MAX_ITEMS = 500
 MAX_CAPTURE_ITEMS = 50
 MAX_ACTIVE_PAGE_SIZE = 50
@@ -1381,23 +1392,75 @@ def _apple_update(user_id, item, old, synced_at, expires_at, generated=None):
     return updated
 
 
-def _put_reminder(item, old):
+def _reminder_put(item, old):
     # A concurrent restore or another writer must not lose its change.
     item["appleRevision"] = old.get("appleRevision", 0) + 1
     if not old:
-        TABLE.put_item(Item=item, ConditionExpression="attribute_not_exists(PK)")
-        return
+        return dict(Item=item, ConditionExpression="attribute_not_exists(PK)")
     values = {":status": old["status"], ":source": "APPLE_REMINDERS"}
     guard = "attribute_not_exists(appleRevision)"
     if "appleRevision" in old:
         guard = "appleRevision = :revision"
         values[":revision"] = old["appleRevision"]
-    TABLE.put_item(
+    return dict(
         Item=item,
         ConditionExpression="#status = :status AND #source = :source AND " + guard,
         ExpressionAttributeNames={"#status": "status", "#source": "source"},
         ExpressionAttributeValues=values,
     )
+
+
+def _put_reminder(item, old):
+    TABLE.put_item(**_reminder_put(item, old))
+
+
+@cache
+def _sync_client():
+    # Construct on the caller thread. Only the low-level client is shared.
+    # Bound socket waits without cutting the four standard DynamoDB attempts.
+    # Backoff and in-flight requests can still outlast the Lambda deadline.
+    return boto3.client("dynamodb", config=Config(
+        max_pool_connections=SYNC_WORKERS, connect_timeout=1, read_timeout=1.5,
+        retries={"mode": "standard", "total_max_attempts": 4},
+    ))
+
+
+class _SyncDeadline(Exception):
+    """Leave time to release the lease and return a retryable response."""
+
+
+def _check_sync_time(context):
+    if context is not None and context.get_remaining_time_in_millis() <= SYNC_CLEANUP_RESERVE_MS:
+        raise _SyncDeadline
+
+
+def _write_active(puts, context):
+    if len(puts) < MIN_PARALLEL_WRITES:
+        for put in puts:
+            _check_sync_time(context)
+            TABLE.put_item(**put)
+        return
+
+    client = _sync_client()
+    name = TABLE.name
+
+    def write(put):
+        serializer = TypeSerializer()
+        for field in ("Item", "ExpressionAttributeValues"):
+            if field in put:
+                put[field] = {k: serializer.serialize(v) for k, v in put[field].items()}
+        try:
+            client.put_item(TableName=name, **put)
+        except SYNC_SOCKET_TIMEOUTS as error:
+            # The server may have accepted the write before the socket timed out.
+            raise _SyncDeadline from error
+
+    # Bound partial progress on failure. Join outstanding calls before the
+    # exception can release the lease or any omissions can be staged.
+    with ThreadPoolExecutor(max_workers=SYNC_WORKERS) as pool:
+        for start in range(0, len(puts), SYNC_WORKERS):
+            _check_sync_time(context)
+            list(pool.map(write, puts[start:start + SYNC_WORKERS]))
 
 
 def _write_state(previous, **changes):
@@ -1432,7 +1495,7 @@ def _finish_deletions(user_id, state, rows):
     return _write_state(state, syncLeaseUntil=0, deletePending=False)
 
 
-def _sync_apple(user_id, payload):
+def _sync_apple(user_id, payload, context=None):
     partition = f"USER#{user_id}"
     key = {"PK": partition, "SK": "SYNC#STATE"}
     prior = TABLE.get_item(Key=key, ConsistentRead=True).get("Item", key)
@@ -1494,16 +1557,23 @@ def _sync_apple(user_id, payload):
             _write_state(locked, syncLeaseUntil=0, pendingUpload=prior.get("pendingUpload"))
             return response(409, {"error": "reminder_source_conflict"})
         expires_at = epoch_seconds(synced_at) + ACTIVE_TTL_SECONDS
+        active_puts = []
         for item in incoming:
             old = existing.get(item["externalId"], {})
             update = _apple_update(user_id, item, old, synced_at, expires_at, generated)
             if update:
                 touched = True
-                _put_reminder(update, old)
+                if item["completed"]:
+                    _put_reminder(update, old)
+                else:
+                    # Validation guarantees unique IDs across both lists.
+                    active_puts.append(_reminder_put(update, old))
                 existing[item["externalId"]] = update
+        _write_active(active_puts, context)
 
         last_omission = prior.get("lastOmissionId") or prior.get("lastSyncId")
         for record in missing_record_updates(records, ids, synced_at, omission_id, last_omission, stage=True):
+            _check_sync_time(context)
             ident = record["SK"].removeprefix("REMINDER#")
             touched = True
             _put_reminder(record, existing[ident])
@@ -1570,7 +1640,9 @@ def handler(event, _context):
         return response(400, {"error": "invalid_request"})
 
     try:
-        return _sync_apple(user_id, payload)
+        return _sync_apple(user_id, payload, _context)
+    except _SyncDeadline:
+        return response(503, {"error": "sync_in_progress"})
     except Exception as error:
         if _is_conditional_write_conflict(error):
             return response(503, {"error": "sync_in_progress"})
