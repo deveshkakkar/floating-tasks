@@ -8,10 +8,60 @@ struct CapturedTask: Codable, Equatable, Identifiable {
     var priority: Int?
     var repeatFrequency: String?
 
-    init(id: UUID = UUID(), text: String, capturedAt: Date = Date()) {
+    init(id: UUID = UUID(), text: String, capturedAt: Date = Date(), dueAt: Date? = nil,
+         priority: Int? = nil, repeatFrequency: String? = nil) {
         self.id = id
         self.text = text
         self.capturedAt = capturedAt
+        self.dueAt = dueAt
+        self.priority = priority
+        self.repeatFrequency = repeatFrequency
+    }
+}
+
+struct ThoughtRecord: Codable, Equatable, Identifiable {
+    let id: UUID
+    let text: String
+    let capturedAt: Date
+    var followUps: [ThoughtFollowUp]
+
+    init(id: UUID = UUID(), text: String, capturedAt: Date = Date(), followUps: [ThoughtFollowUp] = []) {
+        self.id = id
+        self.text = text
+        self.capturedAt = capturedAt
+        self.followUps = followUps
+    }
+}
+
+struct ThoughtFollowUp: Codable, Equatable, Identifiable {
+    let id: UUID
+    let text: String
+    let createdAt: Date
+
+    init(id: UUID = UUID(), text: String, createdAt: Date = Date()) {
+        self.id = id
+        self.text = text
+        self.createdAt = createdAt
+    }
+}
+
+final class ThoughtStore {
+    private let defaults: UserDefaults
+    private let key: String
+
+    init(sessionID: UUID, defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        self.key = "thoughts.(sessionID.uuidString)"
+    }
+
+    func read() -> [ThoughtRecord] {
+        guard let data = defaults.data(forKey: key) else { return [] }
+        return (try? JSONDecoder().decode([ThoughtRecord].self, from: data)) ?? []
+    }
+
+    func write(_ thoughts: [ThoughtRecord]) {
+        guard let data = try? JSONEncoder().encode(thoughts) else { return }
+        defaults.set(data, forKey: key)
     }
 }
 

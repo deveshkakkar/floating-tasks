@@ -24,6 +24,7 @@ final class DashboardViewModel: ObservableObject {
     @Published private(set) var isLoadingAllTasks = false
     @Published private(set) var captureMessage: String?
     @Published private(set) var captureError: String?
+    @Published private(set) var thoughts: [ThoughtRecord] = []
     private var pendingSave: CapturedTask?
     private var saving = false
     @Published private(set) var allTasksError: String?
@@ -89,6 +90,7 @@ final class DashboardViewModel: ObservableObject {
         self.authenticationSession = authenticationSession
         self.foregroundSyncDefaults = foregroundSyncDefaults
         self.debounceNanoseconds = debounceNanoseconds
+        thoughts = ThoughtStore(sessionID: sessionID).read()
         if let savedMinutes = foregroundSyncDefaults?.object(forKey: Self.reminderTimeKey) as? Int {
             reminderTimeMinutes = min(max(savedMinutes, 0), 23 * 60 + 59)
         }
@@ -563,6 +565,27 @@ final class DashboardViewModel: ObservableObject {
             captureError = error.localizedDescription
             return false
         }
+    }
+
+    func captureThought(_ text: String) -> Bool {
+        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty, state.authentication == .signedIn else { return false }
+        var updated = thoughts
+        updated.insert(ThoughtRecord(text: value), at: 0)
+        ThoughtStore(sessionID: sessionID).write(updated)
+        thoughts = updated
+        captureMessage = "Thought saved. No task created."
+        captureError = nil
+        return true
+    }
+
+    func appendThought(_ text: String, to thought: ThoughtRecord) -> Bool {
+        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty, state.authentication == .signedIn else { return false }
+        guard let index = thoughts.firstIndex(where: { $0.id == thought.id }) else { return false }
+        thoughts[index].followUps.append(ThoughtFollowUp(text: value))
+        ThoughtStore(sessionID: sessionID).write(thoughts)
+        return true
     }
 
     func reloadAfterCapture() async {

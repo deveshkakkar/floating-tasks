@@ -51,6 +51,10 @@ struct ContentView: View {
                             HStack { Text("All tasks"); Image(systemName: "chevron.right").font(.caption) }
                                 .frame(minHeight: 44)
                         }
+                        NavigationLink { BrainView(viewModel: viewModel) } label: {
+                            HStack { Text("Brain"); Image(systemName: "book.closed").font(.caption) }
+                                .frame(minHeight: 44)
+                        }
                         if !typeSize.isAccessibilitySize { Spacer() }
                         Button { viewModel.clearCaptureFeedback(); adding = true } label: { Label("Add task", systemImage: "plus") }
                             .buttonStyle(.borderedProminent)
@@ -77,10 +81,19 @@ struct ContentView: View {
                             Label("Settings", systemImage: "slider.horizontal.3")
                         }
                     }
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button { addingThought = true } label: {
+                            Label("Capture thought", systemImage: "lightbulb")
+                        }
+                    }
                 }
             }
             .sheet(isPresented: $adding) {
                 AddReminderView(viewModel: viewModel).presentationDetents([.medium, .large])
+            }
+            .sheet(isPresented: $addingThought) {
+                ThoughtCaptureView(viewModel: viewModel)
+                    .presentationDetents([.medium, .large])
             }
             .sheet(isPresented: $editingToday) {
                 TodayEditor(viewModel: viewModel)
@@ -102,6 +115,8 @@ struct ContentView: View {
         .tint(FloatingBrainPalette.brandPrimary)
         .id(viewModel.state.authentication)
     }
+
+    @State private var addingThought = false
 
     private var settings: some View {
         ScrollView {
@@ -718,6 +733,132 @@ private struct CaptureFeedback: View {
 }
 
 @MainActor
+private struct BrainView: View {
+    @ObservedObject var viewModel: DashboardViewModel
+    @State private var selected: ThoughtRecord?
+    @State private var adding = false
+
+    var body: some View {
+        List {
+            if viewModel.thoughts.isEmpty {
+                ContentUnavailableView("No thoughts yet", systemImage: "lightbulb",
+                                       description: Text("Capture an idea before it disappears."))
+            }
+            ForEach(viewModel.thoughts) { thought in
+                Button {
+                    selected = thought
+                } label: {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(thought.text)
+                            .foregroundStyle(FloatingBrainPalette.ink)
+                            .multilineTextAlignment(.leading)
+                        Text(thought.capturedAt.formatted(date: .abbreviated, time: .shortened)
+                             + (thought.followUps.isEmpty ? "" : " · (thought.followUps.count) follow-up"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        .navigationTitle("Brain")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { adding = true } label: { Label("Capture thought", systemImage: "lightbulb") }
+            }
+        }
+        .sheet(isPresented: $adding) {
+            ThoughtCaptureView(viewModel: viewModel).presentationDetents([.medium, .large])
+        }
+        .sheet(item: $selected) { thought in
+            ThoughtDetailView(viewModel: viewModel, thought: thought)
+        }
+    }
+}
+
+private struct ThoughtCaptureView: View {
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject var viewModel: DashboardViewModel
+    @State private var text = ""
+    @State private var isSaving = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Capture a thought") {
+                    TextEditor(text: $text)
+                        .frame(minHeight: 120)
+                        .overlay(alignment: .topLeading) {
+                            if text.isEmpty {
+                                Text("What just crossed your mind?")
+                                    .foregroundStyle(.secondary)
+                                    .padding(.top, 8)
+                                    .allowsHitTesting(false)
+                            }
+                        }
+                }
+                Text("Saved locally first. It stays a thought until you choose what to do with it.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            .navigationTitle("New thought")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        isSaving = true
+                        if viewModel.captureThought(text) { dismiss() }
+                        isSaving = false
+                    }
+                    .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSaving)
+                }
+            }
+        }
+    }
+}
+
+private struct ThoughtDetailView: View {
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject var viewModel: DashboardViewModel
+    let thought: ThoughtRecord
+    @State private var followUp = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Original thought") {
+                    Text(thought.text)
+                        .font(.body)
+                        .textSelection(.enabled)
+                    Text(thought.capturedAt.formatted(date: .complete, time: .shortened))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Section("Follow-ups") {
+                    ForEach(thought.followUps) { item in
+                        VStack(alignment: .leading) {
+                            Text(item.text)
+                            Text(item.createdAt.formatted(date: .abbreviated, time: .shortened))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    TextField("Add a follow-up thought", text: $followUp, axis: .vertical)
+                    Button("Save follow-up") {
+                        if viewModel.appendThought(followUp, to: thought) {
+                            followUp = ""
+                            dismiss()
+                        }
+                    }
+                    .disabled(followUp.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            .navigationTitle("Thought")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
+        }
+    }
+}
+
 private struct AddReminderView: View {
     @State private var preview: CapturePreview?
     @Environment(\.dismiss) private var dismiss
