@@ -65,6 +65,71 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(second["items"][0]["id"], "two")
         self.assertEqual(self.table.query.call_args.kwargs["ExclusiveStartKey"], key)
 
+    def test_large_export_retries_empty_page_and_preserves_order(self):
+        hidden = {"PK": "USER#owner", "SK": "REMINDER#hidden", "status": "REMOVED"}
+        rows = [{"PK": "USER#owner", "SK": f"SUGGESTION#{i:04}", "id": str(i),
+                 "status": "PENDING", "tokenDigest": "secret"} for i in range(501)]
+        hidden_key = {"PK": hidden["PK"], "SK": hidden["SK"]}
+        key = {k: rows[499][k] for k in ("PK", "SK")}
+        self.table.query.side_effect = [
+            {"Items": [hidden, dict(rows[0], PK="USER#other")], "LastEvaluatedKey": hidden_key},
+            TimeoutError(),
+            {"Items": rows[:500], "LastEvaluatedKey": key},
+            {"Items": rows[500:]},
+        ]
+        empty = json.loads(mod.export_handler(self.event, None)["body"])
+        self.assertEqual(empty, {"items": [], "nextCursor": mod.app.encode_cursor(hidden_key)})
+        self.event["queryStringParameters"] = {"cursor": empty["nextCursor"]}
+        with self.assertRaises(TimeoutError):
+            mod.export_handler(self.event, None)
+        first = json.loads(mod.export_handler(self.event, None)["body"])
+        self.event["queryStringParameters"] = {"cursor": first["nextCursor"]}
+        last = json.loads(mod.export_handler(self.event, None)["body"])
+        self.assertIsNone(last["nextCursor"])
+        self.assertEqual([r["id"] for r in first["items"] + last["items"]], list(map(str, range(501))))
+        self.assertNotIn("secret", json.dumps([first, last]))
+        calls = self.table.query.call_args_list
+        self.assertEqual([c.kwargs.get("ExclusiveStartKey") for c in calls], [None, hidden_key, hidden_key, key])
+        for call in calls:
+            self.assertEqual(call.kwargs["Limit"], 500)
+            self.assertIs(call.kwargs["ConsistentRead"], True)
+
+    def test_escaped_nested_records_resume_by_source_key_even_on_final_query(self):
+        rows = [{"PK": "USER#owner", "SK": "SUGGESTION#" + "🔥" * 240 + str(i),
+                 "id": str(i), "status": "ACCEPTED",
+                 "picks": [{"text": "🔥" * 60000, "digest": "secret"}]} for i in range(4)]
+        self.table.query.side_effect = [
+            {"Items": [rows[0], dict(rows[0], SK=rows[0]["SK"] + "a", status="hidden"), *rows[1:]]},
+            {"Items": rows[2:]},
+        ]
+        found = []
+        for _ in range(2):
+            result = mod.export_handler(self.event, None)
+            self.assertEqual(result["statusCode"], 200)
+            self.assertLessEqual(len(result["body"].encode()), 2 * 1024 * 1024)
+            self.assertNotIn("secret", result["body"])
+            page = json.loads(result["body"])
+            found.extend(page["items"])
+            self.event["queryStringParameters"] = {"cursor": page["nextCursor"]}
+        self.assertIsNone(page["nextCursor"])
+        self.assertEqual(found, [mod._safe_record(row) for row in rows])
+        self.assertEqual(self.table.query.call_args.kwargs["ExclusiveStartKey"],
+                         {"PK": "USER#owner", "SK": rows[1]["SK"]})
+
+    def test_single_oversized_record_fails_without_leaking_or_skipping_it(self):
+        row = {"PK": "USER#owner", "SK": "DAILY#one",
+               "items": [{"externalId": "private", "text": "\x00" * 360000}]}
+        self.table.query.return_value = {"Items": [row]}
+        result = mod.export_handler(self.event, None)
+        self.assertEqual(result["statusCode"], 502)
+        self.assertEqual(json.loads(result["body"]), {"error": "export_item_too_large"})
+
+    def test_other_owner_cursor_fails_before_query(self):
+        self.event["queryStringParameters"] = {
+            "cursor": mod.app.encode_cursor({"PK": "USER#other", "SK": "REMINDER#one"})}
+        self.assertEqual(mod.export_handler(self.event, None)["statusCode"], 400)
+        self.table.query.assert_not_called()
+
     def test_missing_auth_and_malformed_cursor_fail_before_query(self):
         self.assertEqual(mod.export_handler({"requestContext": {}}, None)["statusCode"], 401)
         self.event["queryStringParameters"] = {"cursor": "bad"}

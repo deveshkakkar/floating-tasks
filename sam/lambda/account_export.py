@@ -9,7 +9,8 @@ import json
 import app
 
 TABLE = app.TABLE
-PAGE_SIZE = 50
+PAGE_SIZE = 500
+MAX_BODY_BYTES = 2 * 1024 * 1024
 
 
 def response(status, body):
@@ -152,10 +153,26 @@ def export_handler(event, _context):
         request["ExclusiveStartKey"] = cursor
     page = TABLE.query(**request)
     records = []
+    sort_keys = []
     for item in page.get("Items", []):
         if item.get("PK") != f"USER#{owner}":
             continue
         safe = _safe_record(item)
         if safe is not None:
             records.append(safe)
-    return response(200, {"items": records, "nextCursor": app.encode_cursor(page.get("LastEvaluatedKey"))})
+            sort_keys.append(item["SK"])
+
+    next_key = page.get("LastEvaluatedKey")
+    while True:
+        result = response(200, {
+            "items": records,
+            "nextCursor": app.encode_cursor(next_key, ensure_ascii=False),
+        })
+        # Escaping and nested projections can expand a single DynamoDB page.
+        if len(result["body"].encode("utf-8")) <= MAX_BODY_BYTES:
+            return result
+        if len(records) <= 1:
+            return response(502, {"error": "export_item_too_large"})
+        # Export IDs need not match sort keys. Resume after the last emitted row.
+        records = records[:len(records) // 2]
+        next_key = {"PK": f"USER#{owner}", "SK": sort_keys[len(records) - 1]}

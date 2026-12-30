@@ -212,6 +212,8 @@ Use `POST /v1/reminders/manage` with the existing task ID and `{"action":"recurr
 
 `GET /v1/account/export` requires the signed-in owner's Cognito access token. Integration tokens cannot use it. Follow the URL-encoded `nextCursor` as `cursor` until null, including across pages with no visible records. A cursor cannot be used for another account. Each page is read consistently, but changes during export may appear between pages.
 
+Each request evaluates up to 500 rows. The serialized JSON body is capped at 2 MiB. If a single record cannot fit, the endpoint returns HTTP 502 with `export_item_too_large` and the export is incomplete.
+
 The JSON contains current cloud task records, saved daily selections, suggestions and integration metadata. Credentials, sync internals, deletion markers, S3 history and unsent on-device captures are excluded. The file contains private text. Store it privately. Exporting has no effect on the account or its retention settings.
 
 ### Reviewed capture details
