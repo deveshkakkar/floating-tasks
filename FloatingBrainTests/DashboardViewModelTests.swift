@@ -317,9 +317,11 @@ private final class ForegroundSyncSpy: ReminderSyncService, OwnerAPI {
     var reads = 0
     var failRead = false
     var failSave = false
+    var onCapture: (@MainActor () -> Void)?
     var saves: [CapturedTask] = []
     func capture(tasks: [CapturedTask]) async throws {
         saves.append(contentsOf: tasks)
+        await onCapture?()
         if failSave { throw URLError(.timedOut) }
     }
 }
@@ -340,6 +342,42 @@ final class CloudDashboardTests: XCTestCase {
         DashboardViewModel(state: SyncState(authentication: .signedIn), reminderService: apple,
                            taskNotificationScheduler: MockTaskNotificationScheduler(),
                            syncService: cloud, authenticationSession: account, widgetStore: store)
+    }
+
+    func testRediscoveryNeedsNewInformationAndRespectsPrivacy() throws {
+        let now = Date()
+        let old = ThoughtRecord(text: "Show Raspberry Pi display status", capturedAt: now.addingTimeInterval(-90000))
+        var fresh = ThoughtRecord(text: "Raspberry Pi display status feed is available", capturedAt: now)
+        XCTAssertNil(Rediscovery.find(in: [ThoughtRecord(text: old.text, capturedAt: now), old], now: now))
+        XCTAssertNil(Rediscovery.find(in: [ThoughtRecord(text: "Buy groceries", capturedAt: now), old], now: now))
+        let hit = try XCTUnwrap(Rediscovery.find(in: [fresh, old], now: now))
+        XCTAssertEqual(hit.original.id, old.id)
+        XCTAssertEqual(hit.evidence.id, fresh.id)
+        fresh.isPrivate = true
+        XCTAssertNil(Rediscovery.find(in: [fresh, old], now: now))
+        fresh.isPrivate = false
+        fresh.returnAfter = now.addingTimeInterval(3600)
+        XCTAssertNil(Rediscovery.find(in: [fresh, old], now: now))
+        XCTAssertNotNil(Rediscovery.find(in: [fresh, old], now: now.addingTimeInterval(3601)))
+        fresh.returnDismissed = true
+        XCTAssertNil(Rediscovery.find(in: [fresh, old], now: now.addingTimeInterval(3601)))
+    }
+
+    func testDigestFollowsLocalTimeAndPauseWins() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+        let now = try Date.ISO8601FormatStyle().parse("2026-03-08T22:00:00Z")
+        var preferences = MemoryPreferences(mode: .digest)
+        XCTAssertFalse(preferences.mayPresent(at: now.addingTimeInterval(-1), calendar: calendar))
+        XCTAssertTrue(preferences.mayPresent(at: now, calendar: calendar))
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
+        XCTAssertFalse(preferences.mayPresent(at: now, calendar: calendar))
+        preferences.mode = .quiet
+        XCTAssertFalse(preferences.mayPresent(at: now))
+        preferences.mode = .live
+        XCTAssertTrue(preferences.mayPresent(at: now))
+        preferences.pauseMatching = true
+        XCTAssertFalse(preferences.mayPresent(at: now))
     }
 
     func testConnectionsUseDatedEvidenceAndRespectBothSides() async throws {
@@ -415,6 +453,81 @@ final class CloudDashboardTests: XCTestCase {
         vm.signOut()
         XCTAssertEqual(vm.thoughts, [])
         XCTAssertFalse(vm.captureThought("Signed out"))
+    }
+
+    func testReviewedThoughtCreatesAnIdempotentTaskOnce() async throws {
+        let owner = UUID()
+        account.thoughtOwner = owner
+        defer { try? FileManager.default.removeItem(at: ThoughtStore(owner: owner).file) }
+        let vm = model()
+        XCTAssertTrue(vm.captureThought("Build the display"))
+        let thought = try XCTUnwrap(vm.thoughts?.first)
+        let saved = await vm.createTask(from: thought, title: "Build the display")
+        XCTAssertTrue(saved)
+        XCTAssertEqual(cloud.saves.count, 1)
+        XCTAssertEqual(cloud.saves[0].id, thought.id)
+        let duplicate = await vm.createTask(from: thought, title: "Build the display")
+        XCTAssertFalse(duplicate)
+        XCTAssertNotNil(vm.thoughts?.first?.taskCreatedAt)
+        XCTAssertEqual(cloud.saves.count, 1)
+    }
+
+    func testReviewedThoughtRejectsPrivateAndStaleSources() async throws {
+        let owner = UUID()
+        account.thoughtOwner = owner
+        defer { try? FileManager.default.removeItem(at: ThoughtStore(owner: owner).file) }
+        let vm = model()
+        XCTAssertTrue(vm.captureThought("Private idea", isPrivate: true))
+        let privateThought = try XCTUnwrap(vm.thoughts?.first)
+        let privateThoughtResult = await vm.createTask(from: privateThought, title: privateThought.text)
+        XCTAssertFalse(privateThoughtResult)
+        XCTAssertNotNil(vm.thoughtTaskError)
+
+        let stale = ThoughtRecord(text: "Missing from local history")
+        let staleResult = await vm.createTask(from: stale, title: stale.text)
+        XCTAssertFalse(staleResult)
+        XCTAssertEqual(cloud.saves.count, 0)
+    }
+
+    func testReviewedThoughtRetriesTheSameCaptureAfterAnUncertainResponse() async throws {
+        let owner = UUID()
+        account.thoughtOwner = owner
+        defer { try? FileManager.default.removeItem(at: ThoughtStore(owner: owner).file) }
+        let vm = model()
+        XCTAssertTrue(vm.captureThought("Retryable idea"))
+        let thought = try XCTUnwrap(vm.thoughts?.first)
+        cloud.failSave = true
+        let thoughtResult = await vm.createTask(from: thought, title: thought.text)
+        XCTAssertFalse(thoughtResult)
+        XCTAssertEqual(cloud.saves.map(\.id), [thought.id])
+        XCTAssertNotNil(vm.thoughtTaskError)
+        let next = model()
+        await next.loadThoughtsIfNeeded()
+        let pending = try XCTUnwrap(next.thoughts?.first)
+        XCTAssertEqual(pending.pendingTaskTitle, thought.text)
+        cloud.failSave = false
+        let changed = await next.createTask(from: pending, title: "Unexpected")
+        XCTAssertFalse(changed)
+        let retry = await next.createTask(from: pending, title: thought.text)
+        XCTAssertTrue(retry)
+        XCTAssertEqual(cloud.saves.map(\.id), [thought.id, thought.id])
+        XCTAssertNil(next.thoughts?.first?.pendingTaskTitle)
+        XCTAssertTrue(next.dailyTasks.isEmpty)
+    }
+
+    func testReviewedThoughtStopsWhenTheAccountSignsOut() async throws {
+        let owner = UUID()
+        account.thoughtOwner = owner
+        defer { try? FileManager.default.removeItem(at: ThoughtStore(owner: owner).file) }
+        let vm = model()
+        XCTAssertTrue(vm.captureThought("Sign out idea"))
+        let thought = try XCTUnwrap(vm.thoughts?.first)
+        cloud.onCapture = { [weak vm] in vm?.signOut() }
+        let thoughtResult = await vm.createTask(from: thought, title: thought.text)
+        XCTAssertFalse(thoughtResult)
+        XCTAssertEqual(cloud.saves.count, 1)
+        XCTAssertEqual(vm.thoughts, [])
+        XCTAssertFalse(vm.creatingThoughtTask)
     }
 
     func testDeferredReadRetriesWithoutOverwritingDamagedHistory() async throws {

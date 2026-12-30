@@ -25,6 +25,8 @@ final class DashboardViewModel: ObservableObject {
     @Published private(set) var captureMessage: String?
     @Published private(set) var captureError: String?
     @Published private(set) var thoughts: [ThoughtRecord]?
+    @Published private(set) var creatingThoughtTask = false
+    @Published private(set) var thoughtTaskError: String?
     private var pendingSave: CapturedTask?
     private var saving = false
     @Published private(set) var allTasksError: String?
@@ -569,6 +571,47 @@ final class DashboardViewModel: ObservableObject {
         }
     }
 
+    @Published private(set) var memoryPreferences = MemoryPreferences()
+    @Published private(set) var rediscovery: Rediscovery?
+    private var memoryKey: String?
+    private var matching: Task<Rediscovery?, Never>?
+
+    func changeMemoryPreferences(_ preferences: MemoryPreferences) {
+        guard let memoryKey, state.authentication == .signedIn,
+              (0..<1440).contains(preferences.digestMinute),
+              let data = try? JSONEncoder().encode(preferences) else { return }
+        UserDefaults.standard.set(data, forKey: memoryKey)
+        memoryPreferences = preferences
+        refreshRediscovery()
+    }
+
+    func refreshRediscovery() {
+        matching?.cancel()
+        matching = nil
+        rediscovery = nil
+        guard let records = thoughts, records.count > 1, !memoryPreferences.pauseMatching,
+              state.authentication == .signedIn else { return }
+        let now = Date()
+        let cutoff = min(now, memoryPreferences.cutoff(at: now))
+        let job = Task.detached(priority: .utility) { Rediscovery.find(in: records, now: now, cutoff: cutoff) }
+        matching = job
+        Task { [weak self] in
+            let result = await job.value
+            guard let self, self.matching == job else { return }
+            self.matching = nil
+            self.rediscovery = result
+        }
+    }
+
+    func setReturn(_ evidence: UUID, until date: Date?, dismissed: Bool) {
+        _ = updateThoughts { records in
+            guard let index = records.firstIndex(where: { $0.id == evidence && $0.isPrivate != true }) else { return false }
+            records[index].returnAfter = date
+            records[index].returnDismissed = dismissed
+            return true
+        }
+    }
+
     private var thoughtStore: ThoughtStore?
     @Published private(set) var thoughtError: String?
 
@@ -577,10 +620,21 @@ final class DashboardViewModel: ObservableObject {
     private func configureThoughtStore(_ owner: UUID?) {
         thoughtRead?.cancel()
         thoughtRead = nil
+        matching?.cancel()
+        matching = nil
+        rediscovery = nil
+        memoryKey = nil
+        memoryPreferences = MemoryPreferences()
         thoughtStore = nil
         thoughts = []
         thoughtError = nil
         guard state.authentication == .signedIn, let owner else { return }
+        let key = "memory.preferences." + owner.uuidString
+        memoryKey = key
+        if let data = UserDefaults.standard.data(forKey: key),
+           let preferences = try? JSONDecoder().decode(MemoryPreferences.self, from: data) {
+            memoryPreferences = preferences
+        }
         thoughtStore = ThoughtStore(owner: owner)
         thoughts = nil
     }
@@ -597,6 +651,7 @@ final class DashboardViewModel: ObservableObject {
         case .success(let records):
             thoughts = records
             thoughtError = nil
+            refreshRediscovery()
         case .failure:
             thoughtError = "Couldn’t read saved thoughts. Unlock your phone and try again."
         }
@@ -615,6 +670,7 @@ final class DashboardViewModel: ObservableObject {
             try thoughtStore.write(records)
             thoughts = records
             thoughtError = nil
+            refreshRediscovery()
             return true
         } catch {
             thoughtError = "Couldn’t save this thought. Keep your text and try again."
@@ -627,6 +683,51 @@ final class DashboardViewModel: ObservableObject {
         return updateThoughts { records in
             records.insert(ThoughtRecord(text: text, isPrivate: isPrivate ? true : nil), at: 0)
             return true
+        }
+    }
+
+    func createTask(from thought: ThoughtRecord, title: String) async -> Bool {
+        let value = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty, value.unicodeScalars.count <= 500,
+              state.authentication == .signedIn, !creatingThoughtTask else { return false }
+        guard let currentThought = thoughts?.first(where: { $0.id == thought.id }),
+              currentThought == thought, currentThought.isPrivate != true,
+              currentThought.taskCreatedAt == nil else {
+            thoughtTaskError = "This thought changed or is private. Refresh it before creating a task."
+            return false
+        }
+        if let pending = currentThought.pendingTaskTitle, pending != value {
+            thoughtTaskError = "A task review is already pending for this thought. Retry with the saved title."
+            return false
+        }
+        let current = session
+        guard updateThoughts({ records in
+            guard let index = records.firstIndex(where: { $0.id == thought.id && $0 == currentThought }) else { return false }
+            records[index].pendingTaskTitle = value
+            return true
+        }) else { return false }
+        let capture = CapturedTask(id: thought.id, text: value)
+        creatingThoughtTask = true
+        thoughtTaskError = nil
+        defer {
+            if current == session { creatingThoughtTask = false }
+        }
+        do {
+            try await syncService.capture(tasks: [capture])
+            guard current == session else { return false }
+            let marked = updateThoughts { records in
+                guard let index = records.firstIndex(where: { $0.id == thought.id && $0.pendingTaskTitle == value }) else { return false }
+                records[index].taskCreatedAt = Date()
+                records[index].pendingTaskTitle = nil
+                return true
+            }
+            guard marked else { return false }
+            return true
+        } catch {
+            guard current == session else { return false }
+            thoughtTaskError = "The task may still be saving. Retry the same reviewed title."
+            handleSessionError(error)
+            return false
         }
     }
 
@@ -819,6 +920,8 @@ final class DashboardViewModel: ObservableObject {
     }
 
     private func clearAccountData() {
+        creatingThoughtTask = false
+        thoughtTaskError = nil
         configureThoughtStore(nil)
         completedTasks = []
         historyError = nil

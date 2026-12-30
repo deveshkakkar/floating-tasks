@@ -12,6 +12,7 @@ struct ContentView: View {
     }
 
     @State private var adding = false
+    @State private var openedMemory: ThoughtRecord?
     @State private var editingToday = false
     @State private var reviewing = false
     @Environment(\.scenePhase) private var phase
@@ -37,6 +38,13 @@ struct ContentView: View {
                             .buttonStyle(.bordered)
                         }
                         today
+                        if let item = viewModel.rediscovery {
+                            TimelineView(.periodic(from: .now, by: 60)) { context in
+                                if viewModel.memoryPreferences.mayPresent(at: context.date) {
+                                    RediscoveryView(item: item, viewModel: viewModel, opened: $openedMemory)
+                                }
+                            }
+                        }
                     } else if viewModel.state.authentication == .signedOut {
                         Horizon().frame(width: 170, height: 124)
                         Text("Connect to see today’s tasks")
@@ -92,6 +100,11 @@ struct ContentView: View {
                             .disabled(viewModel.snapshot == nil)
                     }
                     ToolbarItem(placement: .topBarTrailing) {
+                        NavigationLink { MemoryActivityView(viewModel: viewModel) } label: {
+                            Label("Activity", systemImage: "waveform.path.ecg")
+                        }
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
                         NavigationLink { settings } label: {
                             Label("Settings", systemImage: "slider.horizontal.3")
                         }
@@ -105,6 +118,7 @@ struct ContentView: View {
                 ThoughtCaptureView(viewModel: viewModel, startSpeaking: mode == .voice)
                     .presentationDetents([.medium, .large])
             }
+            .sheet(item: $openedMemory) { note in ThoughtDetailView(viewModel: viewModel, thought: note) }
             .sheet(isPresented: $editingToday) {
                 TodayEditor(viewModel: viewModel)
             }
@@ -113,7 +127,10 @@ struct ContentView: View {
                     .presentationDetents([.medium, .large])
             }
             .task(id: phase) {
-                if phase == .active { await viewModel.refreshSuggestions() }
+                if phase == .active {
+                    viewModel.refreshRediscovery()
+                    await viewModel.refreshSuggestions()
+                }
             }
             .task {
                 await viewModel.processPendingCaptures()
@@ -126,7 +143,7 @@ struct ContentView: View {
         .id(viewModel.state.authentication)
         .onChange(of: shortcut.requestedAt, initial: true) { _, _ in presentShortcut() }
         .onChange(of: phase) { _, _ in presentShortcut() }
-        .onChange(of: viewModel.state.authentication) { _, _ in captureMode = nil }
+        .onChange(of: viewModel.state.authentication) { _, _ in captureMode = nil; openedMemory = nil }
     }
 
     private enum CaptureMode: Int, Identifiable {
@@ -864,8 +881,8 @@ private struct ThoughtCaptureView: View {
                         }
                 }
                 if let error = viewModel.thoughtError { Text(error) }
-                Toggle("Exclude from connections", isOn: $isPrivate)
-                Text("Saved on this device only. No task will be created.")
+                Toggle("Keep private", isOn: $isPrivate)
+                Text("Saved on this device only. Private thoughts are excluded from matching and task creation.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -1004,11 +1021,166 @@ private struct ThoughtConnectionsView: View {
     }
 }
 
+private struct MemoryActivityView: View {
+    @ObservedObject var viewModel: DashboardViewModel
+    @State private var opened: ThoughtRecord?
+
+    private func setting<Value>(_ path: WritableKeyPath<MemoryPreferences, Value>) -> Binding<Value> {
+        Binding(get: { viewModel.memoryPreferences[keyPath: path] }, set: { value in
+            var preferences = viewModel.memoryPreferences
+            preferences[keyPath: path] = value
+            viewModel.changeMemoryPreferences(preferences)
+        })
+    }
+
+    var body: some View {
+        List {
+            Section {
+                Picker("Updates", selection: setting(\.mode)) {
+                    ForEach(MemoryMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                if viewModel.memoryPreferences.mode == .digest {
+                    DatePicker("Show from", selection: Binding(get: {
+                        let minutes = viewModel.memoryPreferences.digestMinute
+                        return Calendar.current.date(bySettingHour: minutes / 60, minute: minutes % 60, second: 0, of: Date()) ?? Date()
+                    }, set: { date in
+                        let parts = Calendar.current.dateComponents([.hour, .minute], from: date)
+                        setting(\.digestMinute).wrappedValue = (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
+                    }), displayedComponents: .hourAndMinute)
+                }
+                Toggle("Pause automatic matching", isOn: setting(\.pauseMatching))
+            } footer: {
+                Text("Live shows a connection on Today when you save or browse thoughts. Daily digest waits for your local time. Quiet keeps updates here. No push alerts or external research.")
+            }
+            if let error = viewModel.thoughtError { Text(error) }
+            if let records = viewModel.thoughts {
+                let pending = records.filter { $0.pendingTaskTitle != nil && $0.isPrivate != true }
+                if !pending.isEmpty {
+                    Section("Needs your decision") {
+                        ForEach(pending) { note in
+                            Button { opened = note } label: {
+                                Label(note.pendingTaskTitle ?? note.text, systemImage: "arrow.clockwise")
+                            }
+                        }
+                    }
+                }
+                if let item = viewModel.rediscovery {
+                    Section("Worth revisiting") {
+                        RediscoveryView(item: item, viewModel: viewModel, opened: $opened)
+                    }
+                } else if pending.isEmpty {
+                    Text("No new connections to review.").foregroundStyle(.secondary)
+                }
+                let handled = records.filter { $0.taskCreatedAt != nil && $0.isPrivate != true }
+                if !handled.isEmpty {
+                    DisclosureGroup("Created tasks (\(handled.count))") {
+                        ForEach(handled) { note in
+                            Button { opened = note } label: {
+                                VStack(alignment: .leading) {
+                                    Text(note.text).lineLimit(2)
+                                    if let date = note.taskCreatedAt { Text(date.formatted()).font(.caption) }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if viewModel.thoughtError == nil { ProgressView() }
+        }
+        .navigationTitle("Activity")
+        .task { await viewModel.loadThoughtsIfNeeded() }
+        .sheet(item: $opened) { note in ThoughtDetailView(viewModel: viewModel, thought: note) }
+    }
+}
+
+private struct RediscoveryView: View {
+    let item: Rediscovery
+    @ObservedObject var viewModel: DashboardViewModel
+    @Binding var opened: ThoughtRecord?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Why this came back").font(.headline)
+            Text(item.original.capturedAt.formatted()).font(.caption)
+            Button { opened = item.original } label: {
+                Text(item.original.text).font(.system(.title3, design: .serif)).lineLimit(4)
+            }
+            Text("Your later note also mentions " + item.words.prefix(4).joined(separator: ", ") + ".")
+                .font(.subheadline)
+            Text(item.evidence.capturedAt.formatted()).font(.caption)
+            Button { opened = item.evidence } label: { Text(item.evidence.text).lineLimit(3) }
+            Button("Remind me tomorrow") {
+                if let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: Date()) {
+                    viewModel.setReturn(item.id, until: tomorrow, dismissed: false)
+                }
+            }
+            Button("Dismiss this connection") {
+                viewModel.setReturn(item.id, until: nil, dismissed: true)
+            }
+        }
+        .buttonStyle(.borderless)
+        .multilineTextAlignment(.leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct ReviewThoughtTask: View {
+    @ObservedObject var viewModel: DashboardViewModel
+    let thought: ThoughtRecord
+    @Environment(\.dismiss) private var dismiss
+    @State private var title: String
+    @State private var attempted = false
+
+    init(viewModel: DashboardViewModel, thought: ThoughtRecord) {
+        self.viewModel = viewModel
+        self.thought = thought
+        _title = State(initialValue: thought.pendingTaskTitle ?? thought.text)
+    }
+
+    var body: some View {
+        let latest = viewModel.thoughts?.first(where: { $0.id == thought.id })
+        NavigationStack {
+            Form {
+                Section("Task title") {
+                    TextField("Task", text: $title, axis: .vertical)
+                        .disabled(latest?.pendingTaskTitle != nil)
+                    Text("The title will be copied to your cloud task list. Connected agents with task access may see it. The original stays on this device.")
+                    Text("This does not delegate work or change today’s plan.").font(.footnote)
+                }
+                if latest?.pendingTaskTitle != nil {
+                    Text("The last save was not confirmed. Check All Tasks first. Retrying uses the same title and ID.")
+                }
+                if attempted, let error = viewModel.thoughtTaskError ?? viewModel.thoughtError {
+                    Text(error).foregroundStyle(FloatingBrainPalette.danger)
+                }
+                let value = title.trimmingCharacters(in: .whitespacesAndNewlines)
+                if value.unicodeScalars.count > 500 { Text("Shorten the title to 500 characters.") }
+                Button(latest?.pendingTaskTitle == nil ? "Create in All Tasks" : "Retry reviewed task") {
+                    var reviewed = thought
+                    if attempted && latest?.pendingTaskTitle == value { reviewed.pendingTaskTitle = value }
+                    attempted = true
+                    Task {
+                        if await viewModel.createTask(from: reviewed, title: value) {
+                            dismiss()
+                            await viewModel.loadAllTasks()
+                        }
+                    }
+                }.disabled(value.isEmpty || value.unicodeScalars.count > 500)
+                if viewModel.creatingThoughtTask { ProgressView("Saving…") }
+            }
+            .navigationTitle("Review task")
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+            .disabled(viewModel.creatingThoughtTask)
+            .interactiveDismissDisabled(viewModel.creatingThoughtTask)
+        }
+    }
+}
+
 private struct ThoughtDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var viewModel: DashboardViewModel
     let thought: ThoughtRecord
     @State private var followUp = ""
+    @State private var reviewingTask: ThoughtRecord?
 
     var body: some View {
         NavigationStack {
@@ -1024,7 +1196,7 @@ private struct ThoughtDetailView: View {
                 if let error = viewModel.thoughtError { Text(error) }
                 if let current = viewModel.thoughts?.first(where: { $0.id == thought.id }) {
                     Section {
-                        Toggle("Exclude from connections", isOn: Binding(
+                        Toggle("Keep private", isOn: Binding(
                             get: { current.isPrivate == true },
                             set: { _ = viewModel.setThoughtPrivacy($0, id: current.id) }
                         ))
@@ -1034,7 +1206,21 @@ private struct ThoughtDetailView: View {
                             }
                         }
                     } footer: {
-                        Text("Connections use shared words on this device. Excluding a thought hides its links until you include it again.")
+                        Text("Private thoughts stay in Brain, hidden from matching and task creation. Previously copied cloud tasks stay in All Tasks.")
+                    }
+                }
+                if let current = viewModel.thoughts?.first(where: { $0.id == thought.id }), current.isPrivate != true {
+                    Section("Take action") {
+                        if let date = current.taskCreatedAt {
+                            Text("Copied to All Tasks on " + date.formatted())
+                        } else {
+                            Button(current.pendingTaskTitle == nil ? "Review as a task" : "Review pending task") {
+                                reviewingTask = current
+                            }
+                            if let error = viewModel.thoughtTaskError, current.pendingTaskTitle != nil {
+                                Text(error).foregroundStyle(.secondary)
+                            }
+                        }
                     }
                 }
                 Section("Follow-ups") {
@@ -1054,6 +1240,9 @@ private struct ThoughtDetailView: View {
                     }
                     .disabled(followUp.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
+            }
+            .sheet(item: $reviewingTask) { current in
+                ReviewThoughtTask(viewModel: viewModel, thought: current)
             }
             .navigationTitle("Thought")
             .navigationBarTitleDisplayMode(.inline)
