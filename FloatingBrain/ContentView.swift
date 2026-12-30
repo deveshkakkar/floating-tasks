@@ -128,6 +128,7 @@ struct ContentView: View {
             }
             .task(id: phase) {
                 if phase == .active {
+                    await viewModel.importShares()
                     viewModel.refreshRediscovery()
                     await viewModel.refreshSuggestions()
                 }

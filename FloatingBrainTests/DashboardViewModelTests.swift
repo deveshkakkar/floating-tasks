@@ -344,6 +344,46 @@ final class CloudDashboardTests: XCTestCase {
                            syncService: cloud, authenticationSession: account, widgetStore: store)
     }
 
+    func testSharedThoughtsStayLocalAndTaskRetriesUseOriginalID() async throws {
+        let dir = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let inbox = SharedDropInbox(directory: dir)
+        let owner = UUID()
+        account.thoughtOwner = owner
+        let storeFile = ThoughtStore(owner: owner).file
+        defer {
+            try? FileManager.default.removeItem(at: dir)
+            try? FileManager.default.removeItem(at: storeFile)
+        }
+        let vm = DashboardViewModel(state: SyncState(authentication: .signedIn), reminderService: apple,
+            taskNotificationScheduler: MockTaskNotificationScheduler(), syncService: cloud,
+            authenticationSession: account, widgetStore: store, shareInbox: inbox)
+        let note = CapturedTask(text: "https://example.org/article")
+        try inbox.enqueue(note, destination: .brain, owner: owner)
+        await vm.importShares()
+        XCTAssertEqual(vm.thoughts?.first?.text, note.text)
+        XCTAssertTrue(vm.thoughts?.first?.isPrivate == true)
+        XCTAssertTrue(cloud.saves.isEmpty)
+        try inbox.enqueue(note, destination: .brain, owner: owner)
+        let task = CapturedTask(text: "Read article")
+        try inbox.enqueue(task, destination: .task, owner: owner)
+        cloud.failSave = true
+        await vm.importShares()
+        XCTAssertEqual(vm.thoughts?.count, 1)
+        XCTAssertEqual(try inbox.pending(owner).map(\.capture.id), [task.id])
+        cloud.failSave = false
+        await vm.importShares()
+        XCTAssertEqual(cloud.saves.map(\.id), [task.id, task.id])
+        XCTAssertTrue(try inbox.pending(owner).isEmpty)
+        try inbox.enqueue(note, destination: .brain, owner: owner)
+        vm.signOut()
+        XCTAssertNil(inbox.activeOwner)
+        XCTAssertThrowsError(try inbox.enqueue(task, destination: .task, owner: owner))
+        try inbox.bind(UUID())
+        XCTAssertThrowsError(try inbox.enqueue(note, destination: .brain, owner: owner))
+        XCTAssertTrue(try inbox.pending(try XCTUnwrap(inbox.activeOwner)).isEmpty)
+        XCTAssertEqual(try inbox.pending(owner).count, 1)
+    }
+
     func testSplitKeepsOriginalAndRetriesCannotDuplicatePrivateNotes() throws {
         let owner = UUID()
         account.thoughtOwner = owner

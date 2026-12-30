@@ -77,6 +77,7 @@ final class DashboardViewModel: ObservableObject {
         signInService: any SignInService = UnconfiguredSignInService(),
         authenticationSession: (any AuthenticationSession)? = nil,
         widgetStore: WidgetTaskStore = WidgetTaskStore(),
+        shareInbox: SharedDropInbox? = nil,
         foregroundSyncDefaults: UserDefaults? = nil,
         debounceNanoseconds: UInt64 = 2_000_000_000
     ) {
@@ -90,6 +91,7 @@ final class DashboardViewModel: ObservableObject {
         self.syncService = syncService
         self.signInService = signInService
         self.authenticationSession = authenticationSession
+        self.shareInbox = shareInbox ?? (authenticationSession is KeychainAuthenticationSession ? .shared : nil)
         self.foregroundSyncDefaults = foregroundSyncDefaults
         self.debounceNanoseconds = debounceNanoseconds
 
@@ -285,6 +287,46 @@ final class DashboardViewModel: ObservableObject {
         } catch {
             guard startingSession == session, !automatic || startingRevision == revision else { return }
             state.result = .failed(message: error.localizedDescription)
+        }
+    }
+
+    private let shareInbox: SharedDropInbox?
+    private var shareOwner: UUID?
+    private var importingShares = false
+
+    func importShares() async {
+        guard !importingShares, state.authentication == .signedIn, let owner = shareOwner,
+              let shareInbox else { return }
+        let current = session
+        importingShares = true
+        defer { if current == session { importingShares = false } }
+        do {
+            try shareInbox.bind(owner)
+            let drops = try shareInbox.pending(owner)
+            let notes = drops.filter { $0.destination == .brain }.map(\.capture)
+            if !notes.isEmpty {
+                guard updateThoughts({ records in
+                    let known = Set(records.map(\.id))
+                    let incoming = notes.filter { !known.contains($0.id) }.map {
+                        ThoughtRecord(id: $0.id, text: $0.text, capturedAt: $0.capturedAt, isPrivate: true)
+                    }
+                    records.insert(contentsOf: incoming, at: 0)
+                    return true
+                }) else { return }
+                for note in notes { try shareInbox.acknowledge(note.id, owner: owner) }
+                captureMessage = "Shared thoughts saved in Brain."
+            }
+            for drop in drops where drop.destination == .task {
+                guard current == session, !Task.isCancelled else { return }
+                try await syncService.capture(tasks: [drop.capture])
+                guard current == session else { return }
+                try shareInbox.acknowledge(drop.capture.id, owner: owner)
+                captureMessage = "Shared task saved to All Tasks."
+            }
+        } catch {
+            guard current == session else { return }
+            handleSessionError(error)
+            if current == session { captureError = "Couldn’t finish importing shares. Open the app again to retry." }
         }
     }
 
@@ -618,6 +660,10 @@ final class DashboardViewModel: ObservableObject {
     private var thoughtRead: Task<[ThoughtRecord], Error>?
 
     private func configureThoughtStore(_ owner: UUID?) {
+        importingShares = false
+        shareOwner = state.authentication == .signedIn ? owner : nil
+        do { try shareInbox?.bind(shareOwner) }
+        catch { captureError = "Open the app after unlocking to enable sharing." }
         thoughtRead?.cancel()
         thoughtRead = nil
         matching?.cancel()

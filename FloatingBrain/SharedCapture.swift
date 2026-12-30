@@ -238,3 +238,53 @@ struct Rediscovery: Identifiable {
         return best
     }
 }
+
+// One immutable file per share. The extension never modifies the app's thought history.
+struct SharedDropInbox {
+    enum Destination: String, Codable { case brain, task }
+    struct Drop: Codable {
+        let capture: CapturedTask
+        let destination: Destination
+    }
+    let directory: URL
+    static var shared: Self? {
+        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: CaptureInbox.appGroup)
+            .map { Self(directory: $0.appendingPathComponent("Shares", isDirectory: true)) }
+    }
+
+    private var marker: URL { directory.appendingPathComponent("owner") }
+    var activeOwner: UUID? {
+        guard let data = try? Data(contentsOf: marker) else { return nil }
+        return try? JSONDecoder().decode(UUID.self, from: data)
+    }
+
+    func bind(_ owner: UUID?) throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try JSONEncoder().encode(owner).write(to: marker, options: [.atomic, .completeFileProtection])
+    }
+
+    private func folder(_ owner: UUID) -> URL { directory.appendingPathComponent(owner.uuidString) }
+    private func file(_ id: UUID, owner: UUID) -> URL { folder(owner).appendingPathComponent(id.uuidString + ".json") }
+
+    func enqueue(_ capture: CapturedTask, destination: Destination, owner: UUID) throws {
+        guard activeOwner == owner else { throw CocoaError(.fileWriteNoPermission) }
+        try FileManager.default.createDirectory(at: folder(owner), withIntermediateDirectories: true)
+        let data = try JSONEncoder().encode(Drop(capture: capture, destination: destination))
+        try data.write(to: file(capture.id, owner: owner), options: [.atomic, .completeFileProtection])
+    }
+
+    func pending(_ owner: UUID) throws -> [Drop] {
+        let urls: [URL]
+        do { urls = try FileManager.default.contentsOfDirectory(at: folder(owner), includingPropertiesForKeys: nil) }
+        catch CocoaError.fileReadNoSuchFile { return [] }
+        return try urls.filter { $0.pathExtension == "json" }.map { url in
+            let drop = try JSONDecoder().decode(Drop.self, from: Data(contentsOf: url))
+            guard url.lastPathComponent == drop.capture.id.uuidString + ".json" else { throw CocoaError(.fileReadCorruptFile) }
+            return drop
+        }.sorted { $0.capture.capturedAt > $1.capture.capturedAt }
+    }
+
+    func acknowledge(_ id: UUID, owner: UUID) throws {
+        try FileManager.default.removeItem(at: file(id, owner: owner))
+    }
+}
