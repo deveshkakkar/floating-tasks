@@ -43,6 +43,43 @@ class Key:
         return self.partition, right.prefix
 
 
+class ArchiveTests(unittest.TestCase):
+    event = {"requestContext": {"authorizer": {"jwt": {"claims": {"sub": "u"}}}}}
+
+    def test_archive_consumes_pages_in_order_and_skips_empty_pages(self):
+        active = Mock(wraps={"status": "ACTIVE"})
+        first = {"SK": "REMINDER#a", "status": "DELETED", "text": "First"}
+        last = {"SK": "REMINDER#z", "status": "DELETED", "text": "Last"}
+        cursor = {"PK": "USER#u", "SK": first["SK"]}
+        middle = {"PK": "USER#u", "SK": "REMINDER#m"}
+
+        def query(KeyConditionExpression, ExclusiveStartKey=None):
+            self.assertEqual(KeyConditionExpression, ("USER#u", "REMINDER#"))
+            if ExclusiveStartKey is None:
+                return {"Items": [active, first], "LastEvaluatedKey": cursor}
+            active.get.assert_called_with("status")
+            if ExclusiveStartKey == cursor:
+                return {"Items": [], "LastEvaluatedKey": middle}
+            self.assertEqual(ExclusiveStartKey, middle)
+            return {"Items": [last]}
+
+        with patch.object(APP, "Key", Key), patch.object(APP, "TABLE") as table:
+            table.query.side_effect = query
+            result = APP.archived_handler(self.event, None)
+        self.assertEqual(table.query.call_count, 3)
+        self.assertEqual(result, APP.response(200, {"items": APP.deleted_reminder_items([first, last])}))
+
+    def test_archive_propagates_later_page_failure(self):
+        with patch.object(APP, "Key", Key), patch.object(APP, "TABLE") as table:
+            table.query.side_effect = [
+                {"Items": [{"SK": "REMINDER#a", "status": "DELETED", "text": "First"}],
+                 "LastEvaluatedKey": {"PK": "USER#u", "SK": "REMINDER#a"}},
+                OSError("dropped page"),
+            ]
+            with self.assertRaisesRegex(OSError, "dropped page"):
+                APP.archived_handler(self.event, None)
+
+
 class Conflict(Exception):
     response = {"Error": {"Code": "ConditionalCheckFailedException"}}
 
