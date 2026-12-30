@@ -353,6 +353,13 @@ final class CloudDashboardTests: XCTestCase {
         let hit = try XCTUnwrap(Rediscovery.find(in: [fresh, old], now: now))
         XCTAssertEqual(hit.original.id, old.id)
         XCTAssertEqual(hit.evidence.id, fresh.id)
+        let duplicate = ThoughtRecord(text: fresh.text, capturedAt: now.addingTimeInterval(-60))
+        var handled = ThoughtRecord(text: "Finished", capturedAt: now)
+        handled.taskCreatedAt = now
+        XCTAssertEqual(Rediscovery.find(in: [handled, fresh, duplicate, old], now: now)?.original.id, old.id)
+        handled.taskCreatedAt = nil
+        handled.pendingTaskTitle = "Awaiting confirmation"
+        XCTAssertEqual(Rediscovery.find(in: [handled, fresh, old], now: now)?.evidence.id, fresh.id)
         fresh.isPrivate = true
         XCTAssertNil(Rediscovery.find(in: [fresh, old], now: now))
         fresh.isPrivate = false

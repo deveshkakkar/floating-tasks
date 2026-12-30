@@ -197,18 +197,21 @@ struct Rediscovery: Identifiable {
 
     // Only a new capture with new information can prompt a return.
     static func find(in records: [ThoughtRecord], now: Date = Date(), cutoff: Date? = nil) -> Self? {
-        guard let recent = records.first(where: { $0.isPrivate != true && $0.capturedAt <= (cutoff ?? now) }),
-              recent.capturedAt <= now, recent.capturedAt > now.addingTimeInterval(-7 * 86400),
-              recent.taskCreatedAt == nil, recent.pendingTaskTitle == nil,
-              recent.returnDismissed != true, (recent.returnAfter ?? .distantPast) <= now else { return nil }
+        guard let recent = records.first(where: { record in
+            record.isPrivate != true && record.capturedAt <= (cutoff ?? now)
+                && record.capturedAt <= now && record.capturedAt > now.addingTimeInterval(-7 * 86400)
+                && record.taskCreatedAt == nil && record.pendingTaskTitle == nil
+                && record.returnDismissed != true && (record.returnAfter ?? .distantPast) <= now
+        }) else { return nil }
         let terms = ThoughtRecord.words(recent.text)
         var best: Rediscovery?
         for old in records {
             if Task.isCancelled { return nil }
             guard old.id != recent.id, old.isPrivate != true,
                   old.capturedAt < recent.capturedAt, old.taskCreatedAt == nil, old.pendingTaskTitle == nil,
+                  old.returnDismissed != true, (old.returnAfter ?? .distantPast) <= now,
                   old.decisions?[recent.id] != .dismissed, recent.decisions?[old.id] != .dismissed else { continue }
-            if old.text.localizedCaseInsensitiveCompare(recent.text) == .orderedSame { return nil }
+            if old.text.localizedCaseInsensitiveCompare(recent.text) == .orderedSame { continue }
             let prior = ThoughtRecord.words(old.text)
             guard terms.negative == prior.negative,
                   !terms.terms.isSubset(of: prior.terms) else { continue }
