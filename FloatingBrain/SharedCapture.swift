@@ -51,21 +51,126 @@ struct ThoughtFollowUp: Codable, Equatable, Identifiable {
     }
 }
 
-struct ThoughtStore {
+// The app's main-actor dashboard is the sole writer. Load before editing.
+// Keep the original array immutable and commit one bounded page of edits at a time.
+final class ThoughtStore {
+    private enum Edit: Codable {
+        case capture(ThoughtRecord)
+        case followUp(UUID, ThoughtFollowUp)
+    }
+
+    private static let pageSize = 64
     let file: URL
+    private var journal: URL { file.deletingPathExtension().appendingPathExtension("edits") }
+    private var page = 0
+    private var tail: [Edit] = []
+    private var committed: Data?
+    private(set) var loaded = false
+    private var legacyDate: Date?
 
     init(owner: UUID, directory: URL = .applicationSupportDirectory) {
         file = directory.appendingPathComponent("thoughts-" + owner.uuidString + ".json")
     }
 
-    func read() throws -> [ThoughtRecord] {
-        do { return try JSONDecoder().decode([ThoughtRecord].self, from: Data(contentsOf: file)) }
-        catch CocoaError.fileReadNoSuchFile { return [] }
+    private func legacyModification() throws -> Date? {
+        do {
+            let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
+            guard let date = attributes[.modificationDate] as? Date else { throw CocoaError(.fileReadUnknown) }
+            return date
+        }
+        catch CocoaError.fileReadNoSuchFile { return nil }
     }
 
-    func write(_ records: [ThoughtRecord]) throws {
-        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try JSONEncoder().encode(records).write(to: file, options: [.atomic, .completeFileProtection])
+    private func pageURL(_ number: Int) -> URL {
+        journal.appendingPathComponent("\(number).json")
+    }
+
+    func read() throws -> [ThoughtRecord] {
+        loaded = false
+        let decoder = JSONDecoder()
+        legacyDate = try legacyModification()
+        var records = legacyDate == nil ? [] : try decoder.decode([ThoughtRecord].self, from: Data(contentsOf: file))
+        let names: [String]
+        do { names = try FileManager.default.contentsOfDirectory(atPath: journal.path) }
+        catch CocoaError.fileReadNoSuchFile { names = [] }
+        let pages = Set(names.filter { $0.hasSuffix(".json") })
+        page = 0
+        tail = []
+        committed = nil
+        if pages.isEmpty {
+            guard Set(records.lazy.map(\.id)).count == records.count else { throw CocoaError(.fileReadCorruptFile) }
+        } else {
+            // Replay oldest first so each capture appends in constant time.
+            records.reverse()
+            var indices = [UUID: Int]()
+            for (index, record) in records.enumerated() {
+                guard indices.updateValue(index, forKey: record.id) == nil else { throw CocoaError(.fileReadCorruptFile) }
+            }
+            for number in 0..<pages.count {
+                let url = pageURL(number)
+                guard pages.contains(url.lastPathComponent) else { throw CocoaError(.fileReadCorruptFile) }
+                let data = try Data(contentsOf: url)
+                let edits = try decoder.decode([Edit].self, from: data)
+                guard (1...Self.pageSize).contains(edits.count),
+                      number == pages.count - 1 || edits.count == Self.pageSize else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+                for edit in edits {
+                    switch edit {
+                    case .capture(let record):
+                        guard indices.updateValue(records.count, forKey: record.id) == nil else {
+                            throw CocoaError(.fileReadCorruptFile)
+                        }
+                        records.append(record)
+                    case .followUp(let id, let item):
+                        guard let index = indices[id] else { throw CocoaError(.fileReadCorruptFile) }
+                        records[index].followUps.append(item)
+                    }
+                }
+                page = number
+                tail = edits
+                committed = data
+            }
+            records.reverse()
+        }
+        loaded = true
+        return records
+    }
+
+    private func commit(_ edit: Edit) throws {
+        guard loaded, try legacyModification() == legacyDate else { throw CocoaError(.fileWriteUnknown) }
+        if let committed {
+            guard try Data(contentsOf: pageURL(page)) == committed else { throw CocoaError(.fileWriteUnknown) }
+        }
+        let rollover = tail.count == Self.pageSize
+        let number = rollover ? page + 1 : page
+        let url = pageURL(number)
+        if rollover || committed == nil {
+            try FileManager.default.createDirectory(at: journal, withIntermediateDirectories: true)
+            do {
+                _ = try Data(contentsOf: url)
+                throw CocoaError(.fileWriteFileExists)
+            } catch CocoaError.fileReadNoSuchFile {}
+        }
+        let edits = rollover ? [edit] : tail + [edit]
+        let data = try JSONEncoder().encode(edits)
+        try data.write(to: url, options: [.atomic, .completeFileProtection])
+        page = number
+        tail = edits
+        committed = data
+    }
+
+    func capture(_ text: String, in records: inout [ThoughtRecord]) throws {
+        let record = ThoughtRecord(text: text)
+        try commit(.capture(record))
+        records.insert(record, at: 0)
+    }
+
+    func append(_ text: String, to id: UUID, in records: inout [ThoughtRecord]) throws {
+        guard let index = records.firstIndex(where: { $0.id == id }) else { throw CocoaError(.fileReadNoSuchFile) }
+        let item = ThoughtFollowUp(text: text)
+        try commit(.followUp(id, item))
+        records[index].followUps.append(item)
     }
 }
 

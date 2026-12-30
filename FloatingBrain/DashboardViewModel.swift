@@ -583,15 +583,15 @@ final class DashboardViewModel: ObservableObject {
         catch { thoughtError = "Couldn’t read saved thoughts. Unlock your phone and try again." }
     }
 
-    private func updateThoughts(_ change: (inout [ThoughtRecord]) -> Bool) -> Bool {
+    private func updateThoughts(_ change: (ThoughtStore, inout [ThoughtRecord]) throws -> Void) -> Bool {
         guard state.authentication == .signedIn, let thoughtStore else {
             thoughtError = "Sign in again to save thoughts."
             return false
         }
         do {
-            var records = try thoughtStore.read()
-            guard change(&records) else { return false }
-            try thoughtStore.write(records)
+            if !thoughtStore.loaded { thoughts = try thoughtStore.read() }
+            var records = thoughts
+            try change(thoughtStore, &records)
             thoughts = records
             thoughtError = nil
             return true
@@ -603,19 +603,12 @@ final class DashboardViewModel: ObservableObject {
 
     func captureThought(_ text: String) -> Bool {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
-        return updateThoughts { records in
-            records.insert(ThoughtRecord(text: text), at: 0)
-            return true
-        }
+        return updateThoughts { try $0.capture(text, in: &$1) }
     }
 
     func appendThought(_ text: String, to thought: ThoughtRecord) -> Bool {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
-        return updateThoughts { records in
-            guard let index = records.firstIndex(where: { $0.id == thought.id }) else { return false }
-            records[index].followUps.append(ThoughtFollowUp(text: text))
-            return true
-        }
+        return updateThoughts { try $0.append(text, to: thought.id, in: &$1) }
     }
 
     func reloadAfterCapture() async {

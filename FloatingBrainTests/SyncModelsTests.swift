@@ -265,11 +265,67 @@ extension SyncModelsTests {
         XCTAssertTrue(thought.matches(" IDEA "))
         XCTAssertTrue(thought.matches("more detail"))
         XCTAssertFalse(thought.matches("unrelated"))
-        try first.write([thought])
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try JSONEncoder().encode([thought]).write(to: first.file)
         XCTAssertEqual(try first.read(), [thought])
         XCTAssertTrue(try second.read().isEmpty)
         try Data("corrupt".utf8).write(to: first.file)
         XCTAssertThrowsError(try first.read())
+        var records = [thought]
+        XCTAssertThrowsError(try first.capture("Unsafe", in: &records))
+        XCTAssertEqual(try Data(contentsOf: first.file), Data("corrupt".utf8))
+    }
+
+    func testThoughtJournalReplaysLegacyAndNewRecordsAcrossPages() throws {
+        let dir = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let owner = UUID()
+        let store = ThoughtStore(owner: owner, directory: dir)
+        let original = ThoughtRecord(text: "Original")
+        let legacy = try JSONEncoder().encode([original, ThoughtRecord(text: "Older")])
+        try legacy.write(to: store.file)
+        var records = try store.read()
+        for i in 0..<65 { try store.capture("New \(i)", in: &records) }
+        try store.append("Legacy detail", to: original.id, in: &records)
+        let newest = records[0].id
+        try store.append("First", to: newest, in: &records)
+        try store.append("Second", to: newest, in: &records)
+        XCTAssertEqual(records.first?.text, "New 64")
+        XCTAssertEqual(records.first?.followUps.map(\.text), ["First", "Second"])
+        XCTAssertEqual(records[65].followUps.first?.text, "Legacy detail")
+        XCTAssertEqual(try Data(contentsOf: store.file), legacy)
+        XCTAssertEqual(try ThoughtStore(owner: owner, directory: dir).read(), records)
+        XCTAssertTrue(try ThoughtStore(owner: UUID(), directory: dir).read().isEmpty)
+        let journal = store.file.deletingPathExtension().appendingPathExtension("edits")
+        try FileManager.default.removeItem(at: journal.appendingPathComponent("0.json"))
+        XCTAssertThrowsError(try store.read())
+    }
+
+    func testThoughtJournalRejectsStaleOrCorruptWritesAndIgnoresInterruptedTemp() throws {
+        let dir = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let owner = UUID()
+        let first = ThoughtStore(owner: owner, directory: dir)
+        let stale = ThoughtStore(owner: owner, directory: dir)
+        var records = try first.read()
+        var other = try stale.read()
+        try first.capture("Saved", in: &records)
+        XCTAssertThrowsError(try stale.capture("Stale", in: &other))
+        XCTAssertTrue(other.isEmpty)
+        let journal = first.file.deletingPathExtension().appendingPathExtension("edits")
+        let partial = Data("[".utf8)
+        try partial.write(to: journal.appendingPathComponent(".unfinished"))
+        XCTAssertEqual(try stale.read(), records)
+        let page = journal.appendingPathComponent("0.json")
+        try partial.write(to: page)
+        let savedID = records[0].id
+        XCTAssertThrowsError(try first.append("Unsafe", to: savedID, in: &records))
+        XCTAssertThrowsError(try first.capture("Unsafe", in: &records))
+        XCTAssertThrowsError(try stale.read())
+        XCTAssertThrowsError(try stale.capture("Unsafe", in: &other))
+        XCTAssertEqual(try Data(contentsOf: page), partial)
+        XCTAssertEqual(records.count, 1)
     }
 
     func testThoughtOwnerSurvivesNewSession() throws {
