@@ -344,6 +344,58 @@ final class CloudDashboardTests: XCTestCase {
                            syncService: cloud, authenticationSession: account, widgetStore: store)
     }
 
+    func testSplitKeepsOriginalAndRetriesCannotDuplicatePrivateNotes() throws {
+        let owner = UUID()
+        account.thoughtOwner = owner
+        let file = ThoughtStore(owner: owner)
+        defer { try? FileManager.default.removeItem(at: file.file) }
+        let vm = model()
+        let text = "  First idea\r\n\nAnother idea\nFirst idea"
+        XCTAssertTrue(vm.captureThought(text, isPrivate: true))
+        let original = try XCTUnwrap(vm.thoughts?.first)
+        XCTAssertEqual(original.splitLines, ["First idea", "Another idea"])
+        XCTAssertTrue(vm.splitThought(original))
+        XCTAssertFalse(vm.splitThought(original))
+        let saved = try file.read()
+        XCTAssertEqual(saved.first, original)
+        XCTAssertEqual(saved.dropFirst().map(\.text), original.splitLines)
+        XCTAssertTrue(saved.dropFirst().allSatisfy {
+            $0.splitFrom == original.id && $0.isPrivate == true && $0.capturedAt == original.capturedAt
+        })
+        XCTAssertTrue(vm.dailyTasks.isEmpty)
+        XCTAssertTrue(cloud.saves.isEmpty)
+        XCTAssertTrue(vm.setThoughtPrivacy(false, id: original.id))
+        XCTAssertFalse(vm.splitThought(original))
+    }
+
+    func testBrainExportUsesOnlyCurrentOwnerAndRejectsDamagedFiles() async throws {
+        let owner = UUID()
+        account.thoughtOwner = owner
+        let file = ThoughtStore(owner: owner)
+        defer { try? FileManager.default.removeItem(at: file.file) }
+        let vm = model()
+        XCTAssertTrue(vm.captureThought("Private thought", isPrivate: true))
+        let note = try XCTUnwrap(vm.thoughts?.first)
+        XCTAssertTrue(vm.appendThought("Local detail", to: note))
+        let data = try await vm.exportBrain()
+        let exported = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let records = try XCTUnwrap(exported["thoughts"] as? [[String: Any]])
+        XCTAssertEqual(records.count, 1)
+        XCTAssertEqual(records.first?["text"] as? String, note.text)
+        XCTAssertEqual(records.first?["isPrivate"] as? Bool, true)
+        XCTAssertTrue(String(decoding: data, as: UTF8.self).contains("Local detail"))
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains(owner.uuidString))
+        account.thoughtOwner = UUID()
+        let other = model()
+        let otherData = try await other.exportBrain()
+        XCTAssertFalse(String(decoding: otherData, as: UTF8.self).contains(note.text))
+        try Data("bad".utf8).write(to: file.file)
+        do { _ = try await vm.exportBrain(); XCTFail("Corrupt store exported") } catch {}
+        vm.signOut()
+        do { _ = try await vm.exportBrain(); XCTFail("Signed-out export") } catch {}
+        XCTAssertTrue(cloud.saves.isEmpty)
+    }
+
     func testRediscoveryNeedsNewInformationAndRespectsPrivacy() throws {
         let now = Date()
         let old = ThoughtRecord(text: "Show Raspberry Pi display status", capturedAt: now.addingTimeInterval(-90000))

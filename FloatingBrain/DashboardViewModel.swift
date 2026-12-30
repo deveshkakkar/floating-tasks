@@ -686,6 +686,44 @@ final class DashboardViewModel: ObservableObject {
         }
     }
 
+    func splitThought(_ original: ThoughtRecord) -> Bool {
+        let lines = original.splitLines
+        guard lines.count > 1 else { return false }
+        return updateThoughts { records in
+            guard let index = records.firstIndex(of: original),
+                  !records.contains(where: { $0.splitFrom == original.id }) else { return false }
+            let copies = lines.map { line in
+                var copy = ThoughtRecord(text: line, capturedAt: original.capturedAt, isPrivate: original.isPrivate)
+                copy.splitFrom = original.id
+                return copy
+            }
+            records.insert(contentsOf: copies, at: index + 1)
+            return true
+        }
+    }
+
+    func exportBrain() async throws -> Data {
+        guard let thoughtStore, state.authentication == .signedIn else {
+            throw ReminderSyncAPIError.missingAccessToken
+        }
+        let current = session
+        let export = Task.detached(priority: .userInitiated) {
+            try Task.checkCancellation()
+            let records = try thoughtStore.read()
+            try Task.checkCancellation()
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            encoder.dateEncodingStrategy = .iso8601
+            return try encoder.encode(BrainExport(thoughts: records))
+        }
+        let data = try await withTaskCancellationHandler {
+            try await export.value
+        } onCancel: { export.cancel() }
+        try Task.checkCancellation()
+        guard session == current, state.authentication == .signedIn else { throw CancellationError() }
+        return data
+    }
+
     func createTask(from thought: ThoughtRecord, title: String) async -> Bool {
         let value = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty, value.unicodeScalars.count <= 500,

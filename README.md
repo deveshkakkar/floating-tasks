@@ -32,6 +32,10 @@ In Brain, open a thought and choose **Explore connections**. The app compares or
 
 **Link thoughts** keeps both originals. **Keep separate** hides the suggestion in both directions. Unlink a saved connection or open **Kept separate** to undo a dismissal. **Keep private** hides a thought from matching and hides its existing links while enabled. The thought stays searchable in Brain. These decisions are stored locally. Older builds may discard them when rewriting the local file. Exploring creates no cloud tasks, research requests or notifications.
 
+For a multi-line thought, open **Review individual lines** to preview one thought per distinct nonempty line. Saving keeps the original. Copies inherit the original date and privacy setting. Later changes to a copy are independent.
+
+**Settings → Export my data → Save local Brain JSON** works offline and includes private thoughts. Save it to a trusted destination. Cloud JSON remains a separate file.
+
 ## Review an idea before acting
 
 Choose **Review as a task** on a non-private thought. Edit the title and check where it will go before choosing **Create in All Tasks**. Cancel sends nothing. Each thought supports one task copy. A failed response leaves the approved title available for retry with the same ID. Changing privacy later does not remove an existing cloud copy.
