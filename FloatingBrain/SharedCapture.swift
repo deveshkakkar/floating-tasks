@@ -25,6 +25,12 @@ struct ThoughtRecord: Codable, Equatable, Identifiable {
     let capturedAt: Date
     var followUps: [ThoughtFollowUp]
 
+    func matches(_ query: String) -> Bool {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return term.isEmpty || text.localizedStandardContains(term)
+            || followUps.contains { $0.text.localizedStandardContains(term) }
+    }
+
     init(id: UUID = UUID(), text: String, capturedAt: Date = Date(), followUps: [ThoughtFollowUp] = []) {
         self.id = id
         self.text = text

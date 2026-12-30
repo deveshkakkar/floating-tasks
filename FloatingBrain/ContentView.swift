@@ -21,6 +21,11 @@ struct ContentView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     if viewModel.state.authentication == .signedIn {
+                        Button { addingThought = true } label: {
+                            Label("Capture a thought", systemImage: "square.and.pencil")
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                        }
+                        .buttonStyle(.borderedProminent)
                         today
                     } else if viewModel.state.authentication == .signedOut {
                         Horizon().frame(width: 170, height: 124)
@@ -79,11 +84,6 @@ struct ContentView: View {
                     ToolbarItem(placement: .topBarTrailing) {
                         NavigationLink { settings } label: {
                             Label("Settings", systemImage: "slider.horizontal.3")
-                        }
-                    }
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button { addingThought = true } label: {
-                            Label("Capture thought", systemImage: "lightbulb")
                         }
                     }
                 }
@@ -736,16 +736,21 @@ private struct CaptureFeedback: View {
 private struct BrainView: View {
     @ObservedObject var viewModel: DashboardViewModel
     @State private var selected: ThoughtRecord?
+    @State private var query = ""
     @State private var adding = false
 
     var body: some View {
+        let matches = viewModel.thoughts.filter { $0.matches(query) }
         List {
             if let error = viewModel.thoughtError { Text(error) }
             else if viewModel.thoughts.isEmpty {
                 ContentUnavailableView("No thoughts yet", systemImage: "lightbulb",
                                        description: Text("Capture an idea before it disappears."))
             }
-            ForEach(viewModel.thoughts) { thought in
+            else if matches.isEmpty {
+                ContentUnavailableView.search(text: query)
+            }
+            ForEach(matches) { thought in
                 Button {
                     selected = thought
                 } label: {
@@ -761,6 +766,7 @@ private struct BrainView: View {
                 }
             }
         }
+        .searchable(text: $query, prompt: "Find thoughts and follow-ups")
         .navigationTitle("Brain")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -781,12 +787,15 @@ private struct ThoughtCaptureView: View {
     @ObservedObject var viewModel: DashboardViewModel
     @State private var text = ""
     @State private var isSaving = false
+    @FocusState private var focused: Bool
 
     var body: some View {
         NavigationStack {
             Form {
                 Section("Capture a thought") {
                     TextEditor(text: $text)
+                        .focused($focused)
+                        .onAppear { focused = true }
                         .frame(minHeight: 120)
                         .overlay(alignment: .topLeading) {
                             if text.isEmpty {
