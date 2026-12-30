@@ -108,10 +108,10 @@ class SyncTests(unittest.TestCase):
             mock.start()
             self.addCleanup(mock.stop)
 
-    def request(self, route, payload=None, query=None, owner="u", expected=200):
+    def request(self, route, payload=None, query=None, owner="u", expected=200, context=None):
         event = {"routeKey": route, "requestContext": {"authorizer": {"jwt": {"claims": {"sub": owner}}}},
                  "queryStringParameters": query, "body": json.dumps(payload)}
-        result = APP.handler(event, None)
+        result = APP.handler(event, context)
         self.assertEqual(result["statusCode"], expected, result["body"])
         return json.loads(result["body"])
 
@@ -403,6 +403,43 @@ class SyncTests(unittest.TestCase):
                 row = self.rows[key(item["externalId"])]
                 self.assertEqual(row["appleRevision"], 1)
                 self.assertEqual(row["expiresAt"], APP.epoch_seconds(NOW) + 30 * 86400)
+
+    def test_slow_group_leaves_time_to_unlock_and_resume_before_omissions(self):
+        self.sync("seed", [reminder("missing")], generated=EARLY)
+        items = [reminder(str(i)) for i in range(APP.MIN_PARALLEL_WRITES)]
+        self.table.name = "fixture"
+        serializer = Mock()
+        serializer.serialize.side_effect = lambda value: value
+        client = Mock()
+        client.put_item.side_effect = lambda TableName, **put: self.table.put_item(**put)
+        context = Mock()
+        context.get_remaining_time_in_millis.side_effect = [15000, 610]
+        with patch.object(APP, "_sync_client", return_value=client), \
+                patch.object(APP, "TypeSerializer", return_value=serializer, create=True):
+            result = self.request("POST /reminders/sync", {
+                "syncId": "first", "listName": "Floating Brain", "generatedAt": LATE,
+                "items": items, "completedItems": [],
+            }, expected=503, context=context)
+        self.assertEqual(result["error"], "sync_in_progress")
+        self.assertEqual(client.put_item.call_count, APP.SYNC_WORKERS)
+        self.assertEqual(self.rows[STATE]["syncLeaseUntil"], 0)
+        self.assertEqual(self.rows[STATE]["pendingUpload"]["id"], "first")
+        self.assertEqual(self.rows[STATE]["lastSyncId"], "seed")
+        self.assertNotIn("missingSyncCount", self.rows[key("missing")])
+        with patch.object(APP, "now_iso", return_value="2026-10-08T01:01:00Z"):
+            self.sync("retry", items, generated=NOW)
+        self.assertEqual(self.rows[key("missing")]["missingSyncCount"], 1)
+        for item in items:
+            row = self.rows[key(item["externalId"])]
+            self.assertEqual(row["appleRevision"], 1)
+            self.assertEqual(row["expiresAt"], APP.epoch_seconds(NOW) + 30 * 86400)
+
+    def test_serial_write_stops_at_cleanup_reserve(self):
+        context = Mock()
+        context.get_remaining_time_in_millis.return_value = APP.SYNC_CLEANUP_RESERVE_MS
+        with self.assertRaises(APP._SyncDeadline):
+            APP._write_active([{}], context)
+        self.assertEqual(self.table.writes, [])
 
     def test_throttled_group_replays_only_unfinished_writes(self):
         items = [reminder(str(i)) for i in range(APP.MIN_PARALLEL_WRITES)]

@@ -24,6 +24,7 @@ except ModuleNotFoundError:  # Local pure-function tests do not require the AWS 
 
 SYNC_WORKERS = 8
 MIN_PARALLEL_WRITES = 16
+SYNC_CLEANUP_RESERVE_MS = 1000
 MAX_ITEMS = 500
 MAX_CAPTURE_ITEMS = 50
 MAX_ACTIVE_PAGE_SIZE = 50
@@ -1415,9 +1416,18 @@ def _sync_client():
     return boto3.client("dynamodb", config=Config(max_pool_connections=SYNC_WORKERS))
 
 
-def _write_active(puts):
+class _SyncDeadline(Exception):
+    """Leave time to release the lease and return a retryable response."""
+
+
+def _write_active(puts, context):
+    def check_time():
+        if context is not None and context.get_remaining_time_in_millis() <= SYNC_CLEANUP_RESERVE_MS:
+            raise _SyncDeadline
+
     if len(puts) < MIN_PARALLEL_WRITES:
         for put in puts:
+            check_time()
             TABLE.put_item(**put)
         return
 
@@ -1435,6 +1445,7 @@ def _write_active(puts):
     # exception can release the lease or any omissions can be staged.
     with ThreadPoolExecutor(max_workers=SYNC_WORKERS) as pool:
         for start in range(0, len(puts), SYNC_WORKERS):
+            check_time()
             list(pool.map(write, puts[start:start + SYNC_WORKERS]))
 
 
@@ -1470,7 +1481,7 @@ def _finish_deletions(user_id, state, rows):
     return _write_state(state, syncLeaseUntil=0, deletePending=False)
 
 
-def _sync_apple(user_id, payload):
+def _sync_apple(user_id, payload, context=None):
     partition = f"USER#{user_id}"
     key = {"PK": partition, "SK": "SYNC#STATE"}
     prior = TABLE.get_item(Key=key, ConsistentRead=True).get("Item", key)
@@ -1544,7 +1555,7 @@ def _sync_apple(user_id, payload):
                     # Validation guarantees unique IDs across both lists.
                     active_puts.append(_reminder_put(update, old))
                 existing[item["externalId"]] = update
-        _write_active(active_puts)
+        _write_active(active_puts, context)
 
         last_omission = prior.get("lastOmissionId") or prior.get("lastSyncId")
         for record in missing_record_updates(records, ids, synced_at, omission_id, last_omission, stage=True):
@@ -1614,7 +1625,9 @@ def handler(event, _context):
         return response(400, {"error": "invalid_request"})
 
     try:
-        return _sync_apple(user_id, payload)
+        return _sync_apple(user_id, payload, _context)
+    except _SyncDeadline:
+        return response(503, {"error": "sync_in_progress"})
     except Exception as error:
         if _is_conditional_write_conflict(error):
             return response(503, {"error": "sync_in_progress"})
