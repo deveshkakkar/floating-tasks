@@ -123,6 +123,46 @@ class SyncTests(unittest.TestCase):
     def active(self, **query):
         return self.request("GET /reminders/active", query=query)
 
+    def test_larger_active_pages_require_owner_opt_in(self):
+        for i in range(501):
+            pk, sk = key(f"{i:03}")
+            self.rows[pk, sk] = dict(PK=pk, SK=sk, text="test", status="ACTIVE")
+        bulk = {"view": "allTasks", "limit": "999"}
+        self.assertEqual(len(self.active()["items"]), 25)
+        self.assertEqual(len(self.active(limit="999")["items"]), 50)
+        self.assertEqual(len(self.active(view="allTasks", limit="2")["items"]), 2)
+        agent = APP.active_page("u", bulk, self.table, for_agent=True)
+        self.assertEqual(len(json.loads(agent["body"])["items"]), 50)
+        self.assertEqual(len(self.active(**bulk)["items"]), 500)
+        for i in range(500):
+            self.rows[key(f"{i:03}")]["status"] = "DELETED"
+        first = self.active(**bulk)
+        self.assertEqual(first["items"], [])
+        last = self.active(**bulk, cursor=first["nextCursor"])
+        self.assertEqual([item["externalId"] for item in last["items"]], ["500"])
+        self.assertIsNone(last["nextCursor"])
+        with patch.object(self.table, "get_item", side_effect=[{}, {"Item": {"lastSyncAt": NOW}}]):
+            self.request("GET /reminders/active", query=bulk, expected=503)
+
+    def test_all_tasks_large_escaped_page_resumes_after_last_emitted_item(self):
+        ids = [f"{i:03}" + "é" * 440 for i in range(350)]
+        for ident in ids:
+            pk, sk = key(ident)
+            self.rows[pk, sk] = dict(PK=pk, SK=sk, text="🔥" * 500, status="ACTIVE")
+        query = {"view": "allTasks", "limit": "500"}
+        found = []
+        for _ in range(10):
+            result = APP.active_page("u", query, self.table)
+            self.assertLessEqual(len(result["body"].encode()), APP.MAX_ALL_TASKS_BODY_BYTES)
+            page = json.loads(result["body"])
+            found.extend(item["externalId"] for item in page["items"])
+            if not page["nextCursor"]:
+                break
+            query["cursor"] = page["nextCursor"]
+        self.assertIn("cursor", query)
+        self.assertIsNone(page["nextCursor"])
+        self.assertEqual(found, ids)
+
     def test_freshness_scoped_to_owner_on_every_page_including_empty(self):
         self.assertIsNone(self.active()["lastSyncAt"])
         self.request("GET /reminders/active", owner=None, expected=401)

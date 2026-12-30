@@ -299,7 +299,9 @@ private final class ForegroundSyncSpy: ReminderSyncService, OwnerAPI {
 
     var active: [SyncReminder] = []
     var pages: [ReminderPage] = []
-    func fetchActiveRemindersPage(limit: Int, cursor: String?) async throws -> ReminderPage {
+    var activeRequests: [(limit: Int, allTasks: Bool)] = []
+    func fetchActiveRemindersPage(limit: Int, cursor: String?, allTasks: Bool) async throws -> ReminderPage {
+        activeRequests.append((limit, allTasks))
         reads += 1
         if failRead { throw URLError(.notConnectedToInternet) }
         return pages.isEmpty ? ReminderPage(items: active, nextCursor: nil) : pages.removeFirst()
@@ -504,6 +506,8 @@ final class CloudDashboardTests: XCTestCase {
                        ReminderPage(items: [], nextCursor: "b"),
                        ReminderPage(items: [tasks[1]], nextCursor: nil)]
         await vm.loadAllTasks()
+        XCTAssertEqual(cloud.activeRequests.map(\.limit), [500, 500, 500])
+        XCTAssertTrue(cloud.activeRequests.allSatisfy { $0.allTasks })
         XCTAssertEqual(TaskQuery(text: "LOCAL").results(in: vm.allTasks).map(\.id), ["two"])
         cloud.pages = [ReminderPage(items: [], nextCursor: "a"), ReminderPage(items: [], nextCursor: "a")]
         await vm.loadAllTasks()
@@ -518,6 +522,8 @@ final class CloudDashboardTests: XCTestCase {
         cloud.active = original.items.map(\.reminder)
         await vm.refreshReminderStatus()
         var draft = try await vm.todayDraft()
+        XCTAssertEqual(cloud.activeRequests.last?.limit, 50)
+        XCTAssertEqual(cloud.activeRequests.last?.allTasks, false)
         draft.toggle("one")
         XCTAssertEqual(vm.dailyTasks.map(\.id), ["one", "two"])
         XCTAssertEqual(store.snapshot?.tasks.count, 2)

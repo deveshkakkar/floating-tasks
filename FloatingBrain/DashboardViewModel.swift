@@ -334,7 +334,7 @@ final class DashboardViewModel: ObservableObject {
         allTasksError = nil
         defer { isLoadingAllTasks = false }
         do {
-            let tasks = try await syncService.fetchActiveReminders()
+            let tasks = try await syncService.fetchActiveReminders(allTasks: true)
             guard current == session else { return }
             allTasks = tasks
         } catch {

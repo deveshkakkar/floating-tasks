@@ -29,11 +29,14 @@ struct ReminderSyncAPIRequestBuilder {
         return request
     }
 
-    func buildActiveRequest(accessToken: String, limit: Int = 25, cursor: String? = nil) throws -> URLRequest {
+    func buildActiveRequest(accessToken: String, limit: Int = 25, cursor: String? = nil, allTasks: Bool = false) throws -> URLRequest {
         guard !accessToken.isEmpty else { throw ReminderSyncAPIError.missingAccessToken }
         let endpoint = baseURL.appendingPathComponent("v1/reminders/active")
         var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false)
-        var queryItems = [URLQueryItem(name: "limit", value: String(min(max(limit, 1), 50)))]
+        var queryItems = [URLQueryItem(name: "limit", value: String(min(max(limit, 1), allTasks ? 500 : 50)))]
+        if allTasks {
+            queryItems.append(URLQueryItem(name: "view", value: "allTasks"))
+        }
         if let cursor, !cursor.isEmpty {
             queryItems.append(URLQueryItem(name: "cursor", value: cursor))
         }
@@ -307,7 +310,7 @@ struct ReminderSyncAPIClient: ReminderSyncService {
         }
     }
 
-    func fetchActiveRemindersPage(limit: Int, cursor: String?) async throws -> ReminderPage {
+    func fetchActiveRemindersPage(limit: Int, cursor: String?, allTasks: Bool) async throws -> ReminderPage {
         guard let tokens = try tokenStore.load() else {
             throw ReminderSyncAPIError.missingAccessToken
         }
@@ -318,7 +321,8 @@ struct ReminderSyncAPIClient: ReminderSyncService {
             let request = try ReminderSyncAPIRequestBuilder(baseURL: baseURL).buildActiveRequest(
                 accessToken: accessToken,
                 limit: limit,
-                cursor: cursor
+                cursor: cursor,
+                allTasks: allTasks
             )
             let (data, response) = try await session.data(for: request)
             guard let httpResponse = response as? HTTPURLResponse else {

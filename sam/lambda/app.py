@@ -21,6 +21,8 @@ except ModuleNotFoundError:  # Local pure-function tests do not require the AWS 
 MAX_ITEMS = 500
 MAX_CAPTURE_ITEMS = 50
 MAX_ACTIVE_PAGE_SIZE = 50
+MAX_ALL_TASKS_PAGE_SIZE = 500
+MAX_ALL_TASKS_BODY_BYTES = 2 * 1024 * 1024
 MAX_TITLE_LENGTH = 500
 MAX_IDENTIFIER_BYTES = 900
 MAX_BODY_BYTES = 512 * 1024
@@ -722,8 +724,10 @@ def active_handler(event, _context):
 
 def active_page(user_id, query_parameters, table, *, for_agent=False):
     partition_key = f"USER#{user_id}"
+    all_tasks = not for_agent and query_parameters.get("view") == "allTasks"
+    maximum = MAX_ALL_TASKS_PAGE_SIZE if all_tasks else MAX_ACTIVE_PAGE_SIZE
     try:
-        limit = min(max(int(query_parameters.get("limit", 25)), 1), MAX_ACTIVE_PAGE_SIZE)
+        limit = min(max(int(query_parameters.get("limit", 25)), 1), maximum)
     except (TypeError, ValueError):
         return response(400, {"error": "invalid_limit"})
 
@@ -752,18 +756,27 @@ def active_page(user_id, query_parameters, table, *, for_agent=False):
     result = table.query(**query)
     if table.get_item(Key=state_key, ConsistentRead=True).get("Item", {}) != state:
         return response(503, {"error": "sync_in_progress"})
-    next_cursor = encode_cursor(result.get("LastEvaluatedKey"))
+    next_key = result.get("LastEvaluatedKey")
     items = active_reminder_items(result.get("Items", []))
     if for_agent:
         items = [item for item in items if not _is_snoozed(item)]
         for item in items:
             item["status"] = "ACTIVE"
-    return response(200, {
-        **({"view": "active"} if for_agent else {}),
-        "items": items,
-        "nextCursor": next_cursor,
-        "lastSyncAt": last_sync,
-    })
+    while True:
+        page = response(200, {
+            **({"view": "active"} if for_agent else {}),
+            "items": items,
+            "nextCursor": encode_cursor(next_key, ensure_ascii=not all_tasks),
+            "lastSyncAt": last_sync,
+        })
+        # JSON escaping can expand a DynamoDB page. Leave room for the Lambda envelope.
+        if not all_tasks or len(page["body"].encode("utf-8")) <= MAX_ALL_TASKS_BODY_BYTES:
+            return page
+        if len(items) <= 1:
+            return response(502, {"error": "active_item_too_large"})
+        # Resume after the last emitted reminder, including when the query had no successor.
+        items = items[:len(items) // 2]
+        next_key = {"PK": partition_key, "SK": "REMINDER#" + items[-1]["externalId"]}
 
 
 def archived_handler(event, _context):
@@ -809,10 +822,10 @@ def restore_handler(event, _context):
     return response(200, {"restored": True, "externalId": external_id})
 
 
-def encode_cursor(key):
+def encode_cursor(key, *, ensure_ascii=True):
     if not key:
         return None
-    raw = json.dumps(key, separators=(",", ":")).encode("utf-8")
+    raw = json.dumps(key, ensure_ascii=ensure_ascii, separators=(",", ":")).encode("utf-8")
     return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
 
 

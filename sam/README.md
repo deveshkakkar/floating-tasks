@@ -80,7 +80,10 @@ Keep the time of the API check separate.
 
 Follow the opaque `cursor` until `nextCursor` is null. Filtering happens after
 the underlying query, so even an empty page can have a successor. The page
-size defaults to 25 and is limited to 50 database rows. Each active page checks
+size defaults to 25 and is limited to 50 database rows. The owner’s All Tasks
+load uses `?view=allTasks&limit=500` to raise the ceiling to 500 evaluated rows.
+Older servers still cap this request at 50. Large JSON responses may return
+fewer items and a continuation cursor. Agent reads retain the 50-row cap. Each active page checks
 the account's sync state before and after the strongly consistent query. During
 an upload, after an interrupted write, or when the sync revision changes during
 a page read, the API returns HTTP 503. Keep any previous data marked stale and
