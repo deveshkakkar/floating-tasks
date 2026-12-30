@@ -62,6 +62,8 @@ struct ThoughtStore: Sendable {
     private static let pageSize = 64
     let file: URL
     var journal: URL { file.deletingPathExtension().appendingPathExtension("edits") }
+    private var pageCountURL: URL { journal.appendingPathComponent("page-count") }
+    private static let reservation = Data(#"{"reserved":true}"#.utf8)
     private var page = 0
     private var tail: [Edit] = []
     private var committed: Data?
@@ -85,6 +87,15 @@ struct ThoughtStore: Sendable {
         journal.appendingPathComponent("\(number).json")
     }
 
+    private func pageCount() throws -> Int? {
+        do {
+            let data = try Data(contentsOf: pageCountURL)
+            let count = try JSONDecoder().decode(Int.self, from: data)
+            guard count > 0 else { throw CocoaError(.fileReadCorruptFile) }
+            return count
+        } catch CocoaError.fileReadNoSuchFile { return nil } // Pre-marker journals.
+    }
+
     mutating func read() throws -> [ThoughtRecord] {
         loaded = false
         let decoder = JSONDecoder()
@@ -95,6 +106,7 @@ struct ThoughtStore: Sendable {
         do { names = try FileManager.default.contentsOfDirectory(atPath: journal.path) }
         catch CocoaError.fileReadNoSuchFile { names = [] }
         let pages = Set(names.filter { $0.hasSuffix(".json") })
+        let expected = try pageCount()
         page = 0
         tail = []
         committed = nil
@@ -112,6 +124,14 @@ struct ThoughtStore: Sendable {
                 let url = pageURL(number)
                 guard pages.contains(url.lastPathComponent) else { throw CocoaError(.fileReadCorruptFile) }
                 let data = try Data(contentsOf: url)
+                // A crash can leave one reserved page before or after advancing the count.
+                // It contains no user edit and can be reused on the next save.
+                if number == pages.count - 1, data == Self.reservation {
+                    page = number
+                    committed = data
+                    tail = []
+                    break
+                }
                 let edits = try decoder.decode([Edit].self, from: data)
                 guard (1...Self.pageSize).contains(edits.count),
                       number == pages.count - 1 || edits.count == Self.pageSize else {
@@ -135,6 +155,10 @@ struct ThoughtStore: Sendable {
             }
             records.reverse()
         }
+        if let expected, expected != pages.count,
+           !(expected == pages.count - 1 && committed == Self.reservation) {
+            throw CocoaError(.fileReadCorruptFile)
+        }
         loaded = true
         return records
     }
@@ -147,12 +171,22 @@ struct ThoughtStore: Sendable {
         let rollover = tail.count == Self.pageSize
         let number = rollover ? page + 1 : page
         let url = pageURL(number)
+        let count = try pageCount()
+        if let count, count != number && count != number + 1 { throw CocoaError(.fileWriteUnknown) }
         if rollover || committed == nil {
             try FileManager.default.createDirectory(at: journal, withIntermediateDirectories: true)
             do {
-                _ = try Data(contentsOf: url)
-                throw CocoaError(.fileWriteFileExists)
-            } catch CocoaError.fileReadNoSuchFile {}
+                // A previous failed attempt may already have reserved this page.
+                guard try Data(contentsOf: url) == Self.reservation else { throw CocoaError(.fileWriteFileExists) }
+            } catch CocoaError.fileReadNoSuchFile {
+                guard count != number + 1 else { throw CocoaError(.fileReadCorruptFile) }
+                // Reserve first, advance the count, then commit the edit. No fallible
+                // housekeeping follows the edit, so a reported failure can safely retry.
+                try Self.reservation.write(to: url, options: [.atomic, .completeFileProtection])
+            }
+        }
+        if count != number + 1 {
+            try JSONEncoder().encode(number + 1).write(to: pageCountURL, options: [.atomic, .completeFileProtection])
         }
         let edits = rollover ? [edit] : tail + [edit]
         let data = try JSONEncoder().encode(edits)

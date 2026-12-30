@@ -330,6 +330,72 @@ extension SyncModelsTests {
         XCTAssertEqual(records.count, 1)
     }
 
+    func testThoughtRolloverSurvivesInterruptionAndDetectsMissingTail() throws {
+        let dir = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let owner = UUID()
+        var store = ThoughtStore(owner: owner, directory: dir)
+        var records = try store.read()
+        for i in 0..<64 { try store.capture("Item \(i)", in: &records) }
+        let staleRecords = records
+        var stale = store
+        let finalPage = store.journal.appendingPathComponent("1.json")
+        let count = store.journal.appendingPathComponent("page-count")
+        var reopened = ThoughtStore(owner: owner, directory: dir)
+
+        // Interrupt after reserving the next page, then after advancing the count.
+        try Data(#"{"reserved":true}"#.utf8).write(to: finalPage)
+        XCTAssertEqual(try reopened.read(), records)
+        try Data("2".utf8).write(to: count)
+        XCTAssertEqual(try reopened.read(), records)
+        try reopened.capture("Retry", in: &records)
+        XCTAssertEqual(try store.read(), records)
+        XCTAssertEqual(records.count, 65)
+        var old = staleRecords
+        XCTAssertThrowsError(try stale.capture("Stale", in: &old))
+        XCTAssertEqual(old, staleRecords)
+
+        try Data("bad".utf8).write(to: count)
+        XCTAssertThrowsError(try reopened.read())
+        XCTAssertThrowsError(try store.capture("Bad count", in: &records))
+        try Data("2".utf8).write(to: count)
+        try FileManager.default.removeItem(at: finalPage)
+        XCTAssertThrowsError(try stale.capture("Replace missing", in: &old))
+        XCTAssertThrowsError(try reopened.read())
+        XCTAssertThrowsError(try reopened.capture("Unsafe", in: &old))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: finalPage.path))
+    }
+
+    func testThoughtDowngradePreservesBothHistoriesAndRejectsStaleWriter() throws {
+        let dir = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let owner = UUID()
+        var store = ThoughtStore(owner: owner, directory: dir)
+        let original = ThoughtRecord(text: "Legacy")
+        try JSONEncoder().encode([original]).write(to: store.file)
+        var records = try store.read()
+        try store.capture("Journal", in: &records)
+        try store.append("Detail", to: original.id, in: &records)
+        let count = store.journal.appendingPathComponent("page-count")
+        try FileManager.default.removeItem(at: count) // Simulate an earlier journal build.
+
+        // An older array-only writer can see and modify only the legacy file.
+        var legacy = try JSONDecoder().decode([ThoughtRecord].self, from: Data(contentsOf: store.file))
+        XCTAssertEqual(legacy, [original])
+        legacy.insert(ThoughtRecord(text: "Downgrade"), at: 0)
+        try JSONEncoder().encode(legacy).write(to: store.file, options: .atomic)
+        XCTAssertThrowsError(try store.capture("Stale", in: &records))
+        var upgraded = ThoughtStore(owner: owner, directory: dir)
+        var restored = try upgraded.read()
+        XCTAssertEqual(restored.map(\.text), ["Journal", "Downgrade", "Legacy"])
+        XCTAssertEqual(restored.last?.followUps.first?.text, "Detail")
+        try upgraded.capture("After upgrade", in: &restored)
+        XCTAssertEqual(try Data(contentsOf: count), Data("1".utf8))
+        try FileManager.default.removeItem(at: store.journal.appendingPathComponent("0.json"))
+        XCTAssertThrowsError(try upgraded.read())
+    }
+
     func testThoughtOwnerSurvivesNewSession() throws {
         let owner = UUID()
         let data = try JSONEncoder().encode(["sub": owner.uuidString])
