@@ -21,6 +21,8 @@ except ModuleNotFoundError:  # Local pure-function tests do not require the AWS 
 MAX_ITEMS = 500
 MAX_CAPTURE_ITEMS = 50
 MAX_ACTIVE_PAGE_SIZE = 50
+MAX_COMPLETED_PAGE_SIZE = 50
+COMPLETED_QUERY_LIMIT = 500
 MAX_TITLE_LENGTH = 500
 MAX_IDENTIFIER_BYTES = 900
 MAX_BODY_BYTES = 512 * 1024
@@ -1029,21 +1031,36 @@ def completed_handler(event, _context):
     if not user_id:
         return response(401, {"error": "unauthorized"})
     query = event.get("queryStringParameters") or {}
-    cursor = decode_cursor(query.get("cursor")) if "cursor" in query else None
+    token = query.get("cursor")
+    dense = isinstance(token, str) and token.startswith("dense.")
+    cursor = decode_cursor(token.removeprefix("dense.") if dense else token)
     key = f"USER#{user_id}"
     if "cursor" in query and (not cursor or cursor["PK"] != key):
         return response(400, {"error": "invalid_cursor"})
     request = {
         "KeyConditionExpression": Key("PK").eq(key) & Key("SK").begins_with("REMINDER#"),
         "FilterExpression": Attr("status").eq("COMPLETED"),
-        "Limit": MAX_ACTIVE_PAGE_SIZE,
+        "Limit": MAX_COMPLETED_PAGE_SIZE if dense else COMPLETED_QUERY_LIMIT,
         "ConsistentRead": True,
     }
     if cursor:
         request["ExclusiveStartKey"] = cursor
     page = TABLE.query(**request)
+    rows = page.get("Items", [])
+    next_key = page.get("LastEvaluatedKey")
+    if len(rows) > MAX_COMPLETED_PAGE_SIZE:
+        # Resume after the last delivered match, even if DynamoDB reached the end.
+        rows = rows[:MAX_COMPLETED_PAGE_SIZE]
+        next_key = {"PK": key, "SK": rows[-1]["SK"]}
+        dense = True
+    next_cursor = encode_cursor(next_key)
+    # Avoid repeatedly reading ahead in dense stretches. Only the limit is hinted.
+    # Switch back when a full read at this match rate would fit in one response.
+    if next_cursor and dense and len(rows) * COMPLETED_QUERY_LIMIT > MAX_COMPLETED_PAGE_SIZE ** 2:
+        next_cursor = "dense." + next_cursor
+
     items = []
-    for row in page.get("Items", []):
+    for row in rows:
         item = {
             "externalId": row["SK"].removeprefix("REMINDER#"),
             "text": row.get("text"), "source": row.get("source"),
@@ -1054,7 +1071,7 @@ def completed_handler(event, _context):
         if row.get("completedAt"):
             item["completedAt"] = row["completedAt"]
         items.append(item)
-    return response(200, {"items": items, "nextCursor": encode_cursor(page.get("LastEvaluatedKey"))})
+    return response(200, {"items": items, "nextCursor": next_cursor})
 
 
 def verify_photon_signature(raw_body, timestamp, signature, secret, now=None):
