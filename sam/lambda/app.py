@@ -22,7 +22,8 @@ except ModuleNotFoundError:  # Local pure-function tests do not require the AWS 
     Attr = Key = None
 
 
-SYNC_WORKERS = 16
+SYNC_WORKERS = 8
+MIN_PARALLEL_WRITES = 16
 MAX_ITEMS = 500
 MAX_CAPTURE_ITEMS = 50
 MAX_ACTIVE_PAGE_SIZE = 50
@@ -1415,7 +1416,7 @@ def _sync_client():
 
 
 def _write_active(puts):
-    if len(puts) < SYNC_WORKERS:
+    if len(puts) < MIN_PARALLEL_WRITES:
         for put in puts:
             TABLE.put_item(**put)
         return

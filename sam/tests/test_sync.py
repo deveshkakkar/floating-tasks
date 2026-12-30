@@ -404,8 +404,39 @@ class SyncTests(unittest.TestCase):
                 self.assertEqual(row["appleRevision"], 1)
                 self.assertEqual(row["expiresAt"], APP.epoch_seconds(NOW) + 30 * 86400)
 
+    def test_throttled_group_replays_only_unfinished_writes(self):
+        items = [reminder(str(i)) for i in range(APP.MIN_PARALLEL_WRITES)]
+        self.table.name = "fixture"
+        serializer = Mock()
+        serializer.serialize.side_effect = lambda value: value
+        client = Mock()
+        succeeded = Event()
+
+        def put(TableName, **kwargs):
+            if kwargs["Item"]["SK"] == "REMINDER#1":
+                self.assertTrue(succeeded.wait(5))
+                raise RuntimeError("throttled after SDK retries")
+            self.table.put_item(**kwargs)
+            succeeded.set()
+
+        client.put_item.side_effect = put
+        with patch.object(APP, "_sync_client", return_value=client), \
+                patch.object(APP, "TypeSerializer", return_value=serializer, create=True):
+            with self.assertRaisesRegex(RuntimeError, "throttled"):
+                self.sync("first", items, generated=LATE)
+            self.assertNotIn(key("1"), self.rows)
+            self.assertNotIn(key(str(APP.SYNC_WORKERS)), self.rows)
+            self.assertEqual(self.rows[STATE]["syncLeaseUntil"], 0)
+            self.assertNotIn("lastSyncId", self.rows[STATE])
+            # The replay has fewer than 16 outstanding writes and runs serially.
+            client.put_item.reset_mock()
+            self.sync("retry", items, generated=NOW)
+            client.put_item.assert_not_called()
+            for item in items:
+                self.assertEqual(self.table.writes.count(key(item["externalId"])), 1)
+
     def test_parallel_renewal_preserves_concurrent_edit_on_conflict(self):
-        items = [reminder(str(i)) for i in range(APP.SYNC_WORKERS)]
+        items = [reminder(str(i)) for i in range(APP.MIN_PARALLEL_WRITES)]
         self.table.name = "fixture"
         serializer = Mock()
         serializer.serialize.side_effect = lambda value: value
