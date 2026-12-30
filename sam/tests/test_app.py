@@ -427,6 +427,34 @@ class CloudManagementTests(unittest.TestCase):
             self.assertIsNone(page["nextCursor"])
             self.assertEqual(ids, [f"{i:03}" for i in range(123)])
 
+    def test_history_stays_dense_across_empty_blocks_and_retries(self):
+        event = self.event({})
+        ids = []
+        evaluated = 0
+
+        def query(Limit, ExclusiveStartKey=None, **kwargs):
+            nonlocal evaluated
+            start = int(ExclusiveStartKey["SK"].split("#")[1]) + 1 if ExclusiveStartKey else 0
+            end = min(start + Limit, 1000)
+            evaluated += end - start
+            keys = [{"PK": "USER#u", "SK": f"REMINDER#{i:04}"} for i in range(start, end)]
+            return {"Items": [key for i, key in enumerate(keys, start) if i % 100 < 50],
+                    "LastEvaluatedKey": keys[-1] if end < 1000 else None}
+
+        with patch.object(APP, "Key"), patch.object(APP, "Attr"), patch.object(APP, "TABLE") as table:
+            table.query.side_effect = query
+            for attempt in range(21):
+                page = json.loads(APP.completed_handler(event, None)["body"])
+                if attempt == 1:  # Lose the response and retry the same cursor.
+                    continue
+                ids.extend(int(item["externalId"]) for item in page["items"])
+                if not page["nextCursor"]:
+                    break
+                event["queryStringParameters"] = {"cursor": page["nextCursor"]}
+            self.assertIsNone(page["nextCursor"])
+            self.assertEqual(ids, [i for i in range(1000) if i % 100 < 50])
+            self.assertLessEqual(evaluated, 1000 + 450 + 50)  # One read-ahead and one retry.
+
     def test_history_follows_empty_storage_page_and_validates_hinted_cursor(self):
         key = {"PK": "USER#u", "SK": "REMINDER#large"}
         event = self.event({})

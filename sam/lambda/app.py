@@ -1054,9 +1054,9 @@ def completed_handler(event, _context):
         next_key = {"PK": key, "SK": rows[-1]["SK"]}
         dense = True
     next_cursor = encode_cursor(next_key)
-    # Avoid repeatedly reading ahead in dense stretches. Only the limit is hinted.
-    # Switch back when a full read at this match rate would fit in one response.
-    if next_cursor and dense and len(rows) * COMPLETED_QUERY_LIMIT > MAX_COMPLETED_PAGE_SIZE ** 2:
+    # Keep small reads after overflow, even across empty pages, so alternating
+    # blocks of active and completed reminders cannot repeatedly trigger overreads.
+    if next_cursor and dense:
         next_cursor = "dense." + next_cursor
 
     items = []
