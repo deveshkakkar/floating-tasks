@@ -11,13 +11,17 @@ final class SyncModelsTests: XCTestCase {
         func done(_ id: String, _ date: Date?) -> CompletedTask {
             CompletedTask(externalId: id, text: "Repeat", source: "AI", completedAt: date, canUndo: false)
         }
-        func open(_ id: String, _ date: Date?) -> SyncReminder {
-            SyncReminder(externalID: id, text: id, completed: false, createdAt: date, modifiedAt: nil, dueAt: nil, priority: 0)
+        func reminder(_ id: String, _ date: Date?, completed: Bool = false) -> SyncReminder {
+            SyncReminder(externalID: id, text: id, completed: completed, createdAt: date, modifiedAt: nil, dueAt: nil, priority: 0)
         }
         let before = start.addingTimeInterval(-1)
-        let result = WeeklyReview(completed: [done("a", before), done("b", start), done("c", now), done("d", nil)],
-                                  active: [open("old", before), open("new", start), open("unknown", nil)],
-                                  now: now, calendar: calendar)
+        let result = WeeklyReview(
+            completed: [done("a", before), done("repeat", start), done("repeat", now),
+                        done("future", now.addingTimeInterval(1)), done("unknown", nil)],
+            active: [reminder("old", before), reminder("new", start), reminder("unknown", nil),
+                     reminder("closed", before, completed: true), reminder("closedUnknown", nil, completed: true)],
+            now: now, calendar: calendar
+        )
         XCTAssertEqual(result.start, start)
         XCTAssertEqual(result.completions, 2)
         XCTAssertEqual(result.carryovers, 1)

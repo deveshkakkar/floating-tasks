@@ -272,13 +272,25 @@ struct WeeklyReview {
     init(completed: [CompletedTask], active: [SyncReminder], now: Date = Date(), calendar: Calendar = .current) {
         let boundary = calendar.dateInterval(of: .weekOfYear, for: now)?.start ?? calendar.startOfDay(for: now)
         start = boundary
-        completions = completed.filter { task in
-            guard let date = task.completedAt else { return false }
-            return date >= boundary && date <= now
-        }.count
-        let open = active.filter { !$0.completed }
-        carryovers = open.filter { ($0.createdAt ?? .distantFuture) < boundary }.count
-        missingDates = completed.filter { $0.completedAt == nil }.count + open.filter { $0.createdAt == nil }.count
+        var completionCount = 0
+        var carryoverCount = 0
+        var missingCount = 0
+        // Index directly to avoid copying whole task values just to read dates and flags.
+        for index in completed.indices {
+            guard let date = completed[index].completedAt else {
+                missingCount += 1
+                continue
+            }
+            if date >= boundary && date <= now { completionCount += 1 }
+        }
+        for index in active.indices where !active[index].completed {
+            let date = active[index].createdAt
+            if date == nil { missingCount += 1 }
+            if (date ?? .distantFuture) < boundary { carryoverCount += 1 }
+        }
+        completions = completionCount
+        carryovers = carryoverCount
+        missingDates = missingCount
     }
 }
 
