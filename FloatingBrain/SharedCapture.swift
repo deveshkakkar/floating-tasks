@@ -8,10 +8,64 @@ struct CapturedTask: Codable, Equatable, Identifiable {
     var priority: Int?
     var repeatFrequency: String?
 
-    init(id: UUID = UUID(), text: String, capturedAt: Date = Date()) {
+    init(id: UUID = UUID(), text: String, capturedAt: Date = Date(), dueAt: Date? = nil,
+         priority: Int? = nil, repeatFrequency: String? = nil) {
         self.id = id
         self.text = text
         self.capturedAt = capturedAt
+        self.dueAt = dueAt
+        self.priority = priority
+        self.repeatFrequency = repeatFrequency
+    }
+}
+
+struct ThoughtRecord: Codable, Equatable, Identifiable {
+    let id: UUID
+    let text: String
+    let capturedAt: Date
+    var followUps: [ThoughtFollowUp]
+
+    func matches(_ query: String) -> Bool {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return term.isEmpty || text.localizedStandardContains(term)
+            || followUps.contains { $0.text.localizedStandardContains(term) }
+    }
+
+    init(id: UUID = UUID(), text: String, capturedAt: Date = Date(), followUps: [ThoughtFollowUp] = []) {
+        self.id = id
+        self.text = text
+        self.capturedAt = capturedAt
+        self.followUps = followUps
+    }
+}
+
+struct ThoughtFollowUp: Codable, Equatable, Identifiable {
+    let id: UUID
+    let text: String
+    let createdAt: Date
+
+    init(id: UUID = UUID(), text: String, createdAt: Date = Date()) {
+        self.id = id
+        self.text = text
+        self.createdAt = createdAt
+    }
+}
+
+struct ThoughtStore {
+    let file: URL
+
+    init(owner: UUID, directory: URL = .applicationSupportDirectory) {
+        file = directory.appendingPathComponent("thoughts-" + owner.uuidString + ".json")
+    }
+
+    func read() throws -> [ThoughtRecord] {
+        do { return try JSONDecoder().decode([ThoughtRecord].self, from: Data(contentsOf: file)) }
+        catch CocoaError.fileReadNoSuchFile { return [] }
+    }
+
+    func write(_ records: [ThoughtRecord]) throws {
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(records).write(to: file, options: [.atomic, .completeFileProtection])
     }
 }
 

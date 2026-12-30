@@ -269,3 +269,30 @@ extension SyncModelsTests {
         }
     }
 }
+
+extension SyncModelsTests {
+    func testThoughtFilesAreIsolatedAndKeepOriginal() throws {
+        let dir = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let first = ThoughtStore(owner: UUID(), directory: dir)
+        let second = ThoughtStore(owner: UUID(), directory: dir)
+        var thought = ThoughtRecord(text: "An idea")
+        thought.followUps.append(ThoughtFollowUp(text: "More detail"))
+        XCTAssertTrue(thought.matches(" IDEA "))
+        XCTAssertTrue(thought.matches("more detail"))
+        XCTAssertFalse(thought.matches("unrelated"))
+        try first.write([thought])
+        XCTAssertEqual(try first.read(), [thought])
+        XCTAssertTrue(try second.read().isEmpty)
+        try Data("corrupt".utf8).write(to: first.file)
+        XCTAssertThrowsError(try first.read())
+    }
+
+    func testThoughtOwnerSurvivesNewSession() throws {
+        let owner = UUID()
+        let data = try JSONEncoder().encode(["sub": owner.uuidString])
+        let token = "header." + data.base64EncodedString().replacingOccurrences(of: "=", with: "") + ".signature"
+        XCTAssertEqual(try AuthTokens(accessToken: token).thoughtOwner, owner)
+        XCTAssertNil(try AuthTokens(accessToken: "invalid").thoughtOwner)
+    }
+}
