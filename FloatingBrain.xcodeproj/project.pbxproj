@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		AB1100000000000000000001 /* VoiceCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB1100000000000000000002 /* VoiceCapture.swift */; };
 		AC0000000000000000000002 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000002 /* PrivacyInfo.xcprivacy */; };
 		AC0000000000000000000001 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000001 /* PrivacyInfo.xcprivacy */; };
 		AC0000000000000000000000 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000000 /* PrivacyInfo.xcprivacy */; };
@@ -91,6 +92,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		AB1100000000000000000002 /* VoiceCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceCapture.swift; sourceTree = "<group>"; };
 		AB0000000000000000000002 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		AB0000000000000000000001 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		AB0000000000000000000000 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
@@ -196,6 +198,7 @@
 			children = (
 				A10000000000000000000021 /* FloatingBrainApp.swift */,
 				A10000000000000000000022 /* ContentView.swift */,
+				AB1100000000000000000002 /* VoiceCapture.swift */,
 				A10000000000000000000023 /* SyncState.swift */,
 				A10000000000000000000024 /* ReminderSyncService.swift */,
 				A10000000000000000000028 /* ReminderAccessService.swift */,
@@ -290,6 +293,7 @@
 				A10000000000000000000070 /* Sources */,
 				A10000000000000000000030 /* Frameworks */,
 				A10000000000000000000071 /* Resources */,
+				AB1100000000000000000003 /* Embed local speech model */,
 				E10000000000000000000033 /* Embed Foundation Extensions */,
 			);
 			buildRules = (
@@ -426,6 +430,19 @@
 		};
 /* End PBXResourcesBuildPhase section */
 
+/* Begin PBXShellScriptBuildPhase section */
+		AB1100000000000000000003 /* Embed local speech model */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = ();
+			name = "Embed local speech model";
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "/bin/sh \"$SRCROOT/scripts/tinyasr/embed.sh\"";
+		};
+/* End PBXShellScriptBuildPhase section */
+
 /* Begin PBXSourcesBuildPhase section */
 		A10000000000000000000070 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
@@ -433,6 +450,7 @@
 			files = (
 				A10000000000000000000011 /* FloatingBrainApp.swift in Sources */,
 				A10000000000000000000012 /* ContentView.swift in Sources */,
+				AB1100000000000000000001 /* VoiceCapture.swift in Sources */,
 				A10000000000000000000013 /* SyncState.swift in Sources */,
 				A10000000000000000000014 /* ReminderSyncService.swift in Sources */,
 				A10000000000000000000016 /* ReminderAccessService.swift in Sources */,
@@ -531,6 +549,8 @@
 				ENABLE_TESTABILITY = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = FloatingBrain/Info.plist;
+				SWIFT_INCLUDE_PATHS = "$(inherited) $(SRCROOT)/.voice/include";
+				LIBRARY_SEARCH_PATHS = "$(inherited) $(SRCROOT)/.voice/$(PLATFORM_NAME)";
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -555,6 +575,8 @@
 				ENABLE_TESTABILITY = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = FloatingBrain/Info.plist;
+				SWIFT_INCLUDE_PATHS = "$(inherited) $(SRCROOT)/.voice/include";
+				LIBRARY_SEARCH_PATHS = "$(inherited) $(SRCROOT)/.voice/$(PLATFORM_NAME)";
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",

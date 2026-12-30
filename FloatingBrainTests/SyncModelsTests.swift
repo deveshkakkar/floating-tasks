@@ -296,3 +296,17 @@ extension SyncModelsTests {
         XCTAssertNil(try AuthTokens(accessToken: "invalid").thoughtOwner)
     }
 }
+
+extension SyncModelsTests {
+    func testVoicePreviewReplacesUnstableWordsWithoutDuplicatingTheFinalNote() throws {
+        var result = VoiceTranscript()
+        try result.apply(Data(#"[{"type":"partial","open":[{"text":"Call"}],"tail":[{"text":"Dan"}]}]"#.utf8))
+        XCTAssertEqual(result.display, "Call Dan")
+        XCTAssertTrue(result.committed.isEmpty)
+        try result.apply(Data(#"[{"type":"commit","words":[{"text":"Call"},{"text":"Dad."}]},{"type":"eou"}]"#.utf8))
+        XCTAssertEqual(result.display, "Call Dad.")
+        try result.apply(Data(#"[{"type":"replace","words":[{"text":"Call Dad tomorrow."}]}]"#.utf8))
+        XCTAssertEqual(result.committed, "Call Dad tomorrow.")
+        XCTAssertThrowsError(try result.apply(Data("invalid".utf8)))
+    }
+}

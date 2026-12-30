@@ -23,3 +23,14 @@ For synthetic tests only, add `--benchmark` to the Xcode scheme launch arguments
 ## iPhone 15 Pro trial
 
 English in the en-es-it-pt INT4 pack with Silero VAD, two threads and beam width four. Across four distinct synthetic clips, initial outputs read “Raspberry pie”, “test flight” and “film roles”. Default context biasing with project names left those errors unchanged. The ordinary reminder to call Dad was transcribed correctly. On the paced pass first partials arrived after 743–825 ms and finalization took 80–101 ms. Model loading took 428 and 591 ms across two runs. Peak process RSS was about 103–122 MiB. These are development measurements, not a battery test or real speech accuracy estimate. Compare natural speech and background noise with Apple on-device recognition before choosing an engine.
+
+## Build voice support in Floating Brain
+
+With Xcode, Git and Rust installed, run from the repository root before opening the project.
+
+```sh
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
+scripts/tinyasr/package.sh
+```
+
+Pass an existing clean checkout of the pinned revision as the first argument to reuse the trial source. The script checks the revision, model and header hashes, builds both simulator architectures and arm64 iOS, and generates the ignored .voice directory. Only the main target uses those libraries and copies the English-capable pack, Silero VAD and license files. For CI cache the generated directory keyed by package script, notices, Rust version and Xcode version. Never cache local signing files. Use a clean build when switching modes. A checkout without the generated directory supports typed capture. Verify the Voice directory and microphone description in a signed release before distribution.
