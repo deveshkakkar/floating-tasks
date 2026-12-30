@@ -353,16 +353,19 @@ final class CloudDashboardTests: XCTestCase {
         try JSONEncoder().encode([original]).write(to: file.file)
         let vm = model()
         XCTAssertNil(vm.thoughts)
-        XCTAssertTrue(vm.captureThought("New"))
+        let save = try XCTUnwrap(vm.captureThought("New"))
+        XCTAssertNil(vm.captureThought("New"))
+        let saved = await save.value
+        XCTAssertTrue(saved)
         await vm.loadThoughtsIfNeeded()
         XCTAssertEqual(vm.thoughts?.map(\.text), ["New", "Original"])
         XCTAssertEqual(try file.read(), vm.thoughts)
         vm.signOut()
         XCTAssertEqual(vm.thoughts, [])
-        XCTAssertFalse(vm.captureThought("Signed out"))
+        XCTAssertNil(vm.captureThought("Signed out"))
     }
 
-    func testSaveAndSignOutSupersedeDeferredThoughtReads() async throws {
+    func testCaptureJoinsDeferredReadAndSignOutInvalidatesSave() async throws {
         let owner = UUID()
         account.thoughtOwner = owner
         var file = ThoughtStore(owner: owner)
@@ -370,27 +373,30 @@ final class CloudDashboardTests: XCTestCase {
         var records = try file.read()
         try file.capture("Original", in: &records)
         let vm = model()
-        // Queue the save on this actor before suspending for the detached read.
         let save = Task { @MainActor in
             XCTAssertNil(vm.thoughts)
-            XCTAssertTrue(vm.captureThought("During load"))
+            let pending = try XCTUnwrap(vm.captureThought("During load"))
+            XCTAssertNil(vm.captureThought("Duplicate"))
+            return await pending.value
         }
         await vm.loadThoughtsIfNeeded()
-        await save.value
+        let saved = try await save.value
+        XCTAssertTrue(saved)
         XCTAssertEqual(vm.thoughts?.map(\.text), ["During load", "Original"])
         XCTAssertTrue(vm.appendThought("Detail", to: records[0]))
         XCTAssertEqual(try file.read(), vm.thoughts)
 
         let next = model()
-        let signOut = Task { @MainActor in
-            XCTAssertNil(next.thoughts)
-            next.signOut()
-        }
+        let pending = try XCTUnwrap(next.captureThought("Wrong account"))
+        let signOut = Task { @MainActor in next.signOut() }
         await next.loadThoughtsIfNeeded()
         await signOut.value
+        let committed = await pending.value
+        XCTAssertFalse(committed)
+        XCTAssertEqual(try file.read(), vm.thoughts)
         XCTAssertEqual(next.thoughts, [])
         XCTAssertNil(next.thoughtError)
-        XCTAssertFalse(next.captureThought("Signed out"))
+        XCTAssertNil(next.captureThought("Signed out"))
     }
 
     func testDeferredReadRetriesWithoutOverwritingDamagedHistory() async throws {
@@ -408,12 +414,19 @@ final class CloudDashboardTests: XCTestCase {
         XCTAssertNil(vm.thoughtError)
         await vm.loadThoughtsIfNeeded()
         XCTAssertNotNil(vm.thoughtError)
-        XCTAssertFalse(vm.captureThought("Keep this draft"))
+        let attempt = try XCTUnwrap(vm.captureThought("Keep this draft"))
+        let saved = await attempt.value
+        XCTAssertFalse(saved)
         XCTAssertEqual(try Data(contentsOf: file.file), damaged)
         try FileManager.default.removeItem(at: file.file)
         await vm.loadThoughtsIfNeeded()
         XCTAssertEqual(vm.thoughts, [])
         XCTAssertNil(vm.thoughtError)
+        let retry = try XCTUnwrap(vm.captureThought("Keep this draft"))
+        let retried = await retry.value
+        XCTAssertTrue(retried)
+        var reopened = file
+        XCTAssertEqual(try reopened.read().map(\.text), ["Keep this draft"])
     }
 
     private func selection(date: String = "2026-12-24") -> DailySelectionResponse {

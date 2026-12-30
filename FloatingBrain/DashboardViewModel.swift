@@ -572,9 +572,11 @@ final class DashboardViewModel: ObservableObject {
     private var thoughtStore: ThoughtStore?
     @Published private(set) var thoughtError: String?
 
+    private var pendingThoughtCapture: UUID?
     private var thoughtRead: Task<(ThoughtStore, [ThoughtRecord]), Error>?
 
     private func configureThoughtStore(_ owner: UUID?) {
+        pendingThoughtCapture = nil
         thoughtRead?.cancel()
         thoughtRead = nil
         thoughtStore = nil
@@ -586,15 +588,15 @@ final class DashboardViewModel: ObservableObject {
     }
 
     func loadThoughtsIfNeeded() async {
-        guard thoughts == nil, thoughtRead == nil, let thoughtStore else { return }
-        let read = Task.detached(priority: .userInitiated) {
+        guard thoughts == nil, let thoughtStore else { return }
+        let read = thoughtRead ?? Task.detached(priority: .userInitiated) {
             var store = thoughtStore
             let records = try store.read()
             return (store, records)
         }
         thoughtRead = read
         let result = await read.result
-        // A save or account change can supersede even a completed read awaiting publication.
+        // Only the first waiter for the current account publishes the snapshot.
         guard thoughtRead == read else { return }
         thoughtRead = nil
         switch result {
@@ -612,10 +614,8 @@ final class DashboardViewModel: ObservableObject {
             thoughtError = "Sign in again to save thoughts."
             return false
         }
-        thoughtRead?.cancel()
-        thoughtRead = nil
+        guard var records = thoughts else { return false }
         do {
-            var records = try thoughts ?? store.read()
             try change(&store, &records)
             thoughtStore = store
             thoughts = records
@@ -627,9 +627,24 @@ final class DashboardViewModel: ObservableObject {
         }
     }
 
-    func captureThought(_ text: String) -> Bool {
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
-        return updateThoughts { try $0.capture(text, in: &$1) }
+    // Reserve the save synchronously at the tap, before the main actor can switch accounts.
+    func captureThought(_ text: String) -> Task<Bool, Never>? {
+        guard pendingThoughtCapture == nil,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        guard state.authentication == .signedIn, thoughtStore != nil else {
+            thoughtError = "Sign in again to save thoughts."
+            return nil
+        }
+        let request = UUID()
+        pendingThoughtCapture = request
+        return Task {
+            guard pendingThoughtCapture == request else { return false }
+            await loadThoughtsIfNeeded()
+            guard pendingThoughtCapture == request else { return false }
+            defer { pendingThoughtCapture = nil }
+            guard !Task.isCancelled else { return false }
+            return updateThoughts { try $0.capture(text, in: &$1) }
+        }
     }
 
     func appendThought(_ text: String, to thought: ThoughtRecord) -> Bool {

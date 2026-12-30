@@ -797,6 +797,7 @@ private struct ThoughtCaptureView: View {
             Form {
                 Section("Capture a thought") {
                     TextEditor(text: $text)
+                        .disabled(isSaving)
                         .focused($focused)
                         .onAppear { focused = true }
                         .frame(minHeight: 120)
@@ -814,15 +815,19 @@ private struct ThoughtCaptureView: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
+            .interactiveDismissDisabled(isSaving)
             .navigationTitle("New thought")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(isSaving) }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
+                    Button(isSaving ? "Saving…" : "Save") {
+                        guard !isSaving, let save = viewModel.captureThought(text) else { return }
                         isSaving = true
-                        if viewModel.captureThought(text) { dismiss() }
-                        isSaving = false
+                        Task {
+                            if await save.value { dismiss() }
+                            else { isSaving = false }
+                        }
                     }
                     .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSaving)
                 }
