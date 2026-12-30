@@ -790,6 +790,7 @@ private struct ThoughtCaptureView: View {
     @ObservedObject var viewModel: DashboardViewModel
     @State private var text = ""
     @State private var isSaving = false
+    @State private var isPrivate = false
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -810,6 +811,7 @@ private struct ThoughtCaptureView: View {
                         }
                 }
                 if let error = viewModel.thoughtError { Text(error) }
+                Toggle("Exclude from connections", isOn: $isPrivate)
                 Text("Saved on this device only. No task will be created.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -821,13 +823,109 @@ private struct ThoughtCaptureView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
                         isSaving = true
-                        if viewModel.captureThought(text) { dismiss() }
+                        if viewModel.captureThought(text, isPrivate: isPrivate) { dismiss() }
                         isSaving = false
                     }
                     .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSaving)
                 }
             }
         }
+    }
+}
+
+private struct ThoughtConnectionsView: View {
+    @ObservedObject var viewModel: DashboardViewModel
+    let id: UUID
+    @State private var matches: [ThoughtConnection]?
+    @State private var revision = 0
+    @State private var showDismissed = false
+
+    var body: some View {
+        List {
+            if let error = viewModel.thoughtError { Text(error) }
+            if let matches {
+                let suggestions = matches.filter { $0.decision == nil }
+                let linked = matches.filter { $0.decision == .linked }
+                let dismissed = matches.filter { $0.decision == .dismissed }
+                if linked.isEmpty && suggestions.isEmpty {
+                    ContentUnavailableView("No connections yet", systemImage: "link",
+                        description: Text("New thoughts and follow-ups may reveal a connection."))
+                }
+                if !linked.isEmpty {
+                    Section("Linked by you") { ForEach(linked) { row($0) } }
+                }
+                if !suggestions.isEmpty {
+                    Section("Possible connections") { ForEach(suggestions.prefix(5)) { row($0) } }
+                }
+                if !dismissed.isEmpty {
+                    DisclosureGroup("Kept separate", isExpanded: $showDismissed) {
+                        ForEach(dismissed) { row($0) }
+                    }
+                }
+            } else {
+                ProgressView("Looking for connections…")
+            }
+        }
+        .navigationTitle("Connections")
+        .task(id: revision) {
+            let records = viewModel.thoughts ?? []
+            guard let original = records.first(where: { $0.id == id }) else { matches = []; return }
+            let search = Task.detached(priority: .userInitiated) {
+                original.connections(in: records, includeDismissed: true)
+            }
+            let results = await withTaskCancellationHandler {
+                await search.value
+            } onCancel: { search.cancel() }
+            guard !Task.isCancelled else { return }
+            matches = results
+        }
+    }
+
+    private func decide(_ decision: ConnectionDecision?, _ match: ThoughtConnection) {
+        if viewModel.setConnection(decision, from: id, to: match.id) {
+            matches = nil
+            revision += 1
+        }
+    }
+
+    private func row(_ match: ThoughtConnection) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            NavigationLink {
+                if let source = viewModel.thoughts?.first(where: { $0.id == match.id && $0.isPrivate != true }) {
+                    List {
+                        Section("Original thought") {
+                            Text(source.text)
+                            Text(source.capturedAt.formatted()).font(.caption)
+                        }
+                        if !source.followUps.isEmpty {
+                            Section("Follow-ups") {
+                                ForEach(source.followUps) { note in
+                                    VStack(alignment: .leading) {
+                                        Text(note.text)
+                                        Text(note.createdAt.formatted()).font(.caption)
+                                    }
+                                }
+                            }
+                        }
+                    }.navigationTitle("Source")
+                }
+            } label: {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(match.passage).lineLimit(5)
+                    Text(match.date.formatted()).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Text("Shared words: " + match.commonWords.prefix(5).joined(separator: ", "))
+                .font(.footnote).foregroundStyle(.secondary)
+            if match.decision == nil {
+                Button("Link thoughts") { decide(.linked, match) }
+                Button("Keep separate") { decide(.dismissed, match) }
+            } else {
+                Button(match.decision == .linked ? "Unlink" : "Undo dismissal") { decide(nil, match) }
+            }
+        }
+        .buttonStyle(.bordered)
+        .padding(.vertical, 6)
     }
 }
 
@@ -849,6 +947,21 @@ private struct ThoughtDetailView: View {
                         .foregroundStyle(.secondary)
                 }
                 if let error = viewModel.thoughtError { Text(error) }
+                if let current = viewModel.thoughts?.first(where: { $0.id == thought.id }) {
+                    Section {
+                        Toggle("Exclude from connections", isOn: Binding(
+                            get: { current.isPrivate == true },
+                            set: { _ = viewModel.setThoughtPrivacy($0, id: current.id) }
+                        ))
+                        if current.isPrivate != true {
+                            NavigationLink("Explore connections") {
+                                ThoughtConnectionsView(viewModel: viewModel, id: current.id)
+                            }
+                        }
+                    } footer: {
+                        Text("Connections use shared words on this device. Excluding a thought hides its links until you include it again.")
+                    }
+                }
                 Section("Follow-ups") {
                     ForEach(thought.followUps) { item in
                         VStack(alignment: .leading) {

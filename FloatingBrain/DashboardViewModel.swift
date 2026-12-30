@@ -622,10 +622,33 @@ final class DashboardViewModel: ObservableObject {
         }
     }
 
-    func captureThought(_ text: String) -> Bool {
+    func captureThought(_ text: String, isPrivate: Bool = false) -> Bool {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         return updateThoughts { records in
-            records.insert(ThoughtRecord(text: text), at: 0)
+            records.insert(ThoughtRecord(text: text, isPrivate: isPrivate ? true : nil), at: 0)
+            return true
+        }
+    }
+
+    func setThoughtPrivacy(_ value: Bool, id: UUID) -> Bool {
+        updateThoughts { records in
+            guard let index = records.firstIndex(where: { $0.id == id }) else { return false }
+            records[index].isPrivate = value
+            return true
+        }
+    }
+
+    func setConnection(_ decision: ConnectionDecision?, from id: UUID, to other: UUID) -> Bool {
+        updateThoughts { records in
+            guard id != other,
+                  let a = records.firstIndex(where: { $0.id == id && $0.isPrivate != true }),
+                  let b = records.firstIndex(where: { $0.id == other && $0.isPrivate != true }) else { return false }
+            // Store the pair once. Both directions read the same decision.
+            let owner = id.uuidString < other.uuidString ? a : b
+            let key = owner == a ? other : id
+            var decisions = records[owner].decisions ?? [:]
+            decisions[key] = decision
+            records[owner].decisions = decisions.isEmpty ? nil : decisions
             return true
         }
     }

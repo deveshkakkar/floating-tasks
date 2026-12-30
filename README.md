@@ -37,6 +37,12 @@ Use Xcode on macOS with an iOS 17 or newer SDK. Open `FloatingBrain.xcodeproj` a
 5. Sign in and use **Add task** to save a fictional task. Check **All tasks** for the result. Use **Edit Today** to set a daily target from 1 to 10 (default 3). **Pick N for me** previews a random set of available tasks. Tap it again to reshuffle. Save updates Today, the widget and the dashboard. Cancel keeps your previous choices.
 6. To import Apple tasks, create a Reminders list named **Floating Brain**, add some sample tasks, and connect it in Settings. Review the sync behavior below before uploading.
 
+### Explore related thoughts
+
+In Brain, open a thought and choose **Explore connections**. The app compares original wording and dated follow-ups on this device. It shows up to five suggestions with at least two shared terms after skipping short words and common English words. Check the quoted passage and open its source before linking. Similar wording can describe opposite intentions.
+
+**Link thoughts** keeps both originals. **Keep separate** hides the suggestion in both directions. Unlink a saved connection or open **Kept separate** to undo a dismissal. **Exclude from connections** hides a thought from matching and hides its existing links while enabled. The thought stays searchable in Brain. These decisions are stored locally. Older builds may discard them when rewriting the local file. Exploring creates no cloud tasks, research requests or notifications.
+
 ### Managing tasks and morning reminders
 
 In **All tasks**, use the menu beside a cloud task to edit its title, archive it or confirm deletion. Restore archived tasks from the archive button. Apple tasks stay under Apple Reminders control. New cloud captures no longer expire automatically. Older deployments need the [retention migration](scripts/README.md#retain-existing-cloud-tasks).

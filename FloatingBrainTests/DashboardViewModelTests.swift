@@ -342,6 +342,60 @@ final class CloudDashboardTests: XCTestCase {
                            syncService: cloud, authenticationSession: account, widgetStore: store)
     }
 
+    func testConnectionsUseDatedEvidenceAndRespectBothSides() async throws {
+        let owner = UUID()
+        account.thoughtOwner = owner
+        let file = ThoughtStore(owner: owner)
+        defer { try? FileManager.default.removeItem(at: file.file) }
+        let original = ThoughtRecord(text: "Build an e-ink display for Raspberry Pi agents")
+        let update = ThoughtFollowUp(text: "Raspberry Pi display now supports the agent dashboard feed")
+        let related = ThoughtRecord(text: "Dashboard status", followUps: [update])
+        let weak = ThoughtRecord(text: "Build a display for the kitchen")
+        let other = ThoughtRecord(text: "Raspberry Pi display stand", isPrivate: true)
+        try file.write([other, weak, related, original])
+        let vm = model()
+        await vm.loadThoughtsIfNeeded()
+        let matches = original.connections(in: try XCTUnwrap(vm.thoughts))
+        XCTAssertEqual(matches.map(\.id), [related.id])
+        XCTAssertEqual(matches.first?.passage, update.text)
+        XCTAssertEqual(matches.first?.date, update.createdAt)
+        XCTAssertTrue(other.connections(in: [original]).isEmpty)
+        XCTAssertTrue(vm.setConnection(.dismissed, from: original.id, to: related.id))
+        let restored = try file.read()
+        XCTAssertTrue(restored[2].connections(in: restored).isEmpty)
+        XCTAssertTrue(restored[3].connections(in: restored).isEmpty)
+        XCTAssertEqual(restored[3].connections(in: restored, includeDismissed: true).first?.decision, .dismissed)
+        XCTAssertTrue(vm.setConnection(nil, from: related.id, to: original.id))
+        let undone = try file.read()
+        XCTAssertEqual(undone[3].connections(in: undone).map(\.id), [related.id])
+        XCTAssertTrue(vm.setConnection(.linked, from: related.id, to: original.id))
+        let linked = try file.read()
+        XCTAssertEqual(linked[3].connections(in: linked).first?.decision, .linked)
+        XCTAssertTrue(vm.setThoughtPrivacy(true, id: original.id))
+        XCTAssertFalse(vm.setConnection(.linked, from: related.id, to: original.id))
+        let hidden = try file.read()
+        XCTAssertTrue(hidden[2].connections(in: hidden).isEmpty)
+        XCTAssertEqual(hidden[3].text, original.text)
+        XCTAssertEqual(hidden[2].followUps, [update])
+        vm.signOut()
+        XCTAssertFalse(vm.setThoughtPrivacy(false, id: original.id))
+        XCTAssertEqual(try file.read(), hidden)
+        XCTAssertTrue(cloud.saves.isEmpty)
+    }
+
+    func testLegacyThoughtAndDuplicateKeepDistinctIdentities() throws {
+        let old = UUID()
+        let data = Data(#"{"id":"\#(old.uuidString)","text":"Check dashboard feed","capturedAt":10,"followUps":[]}"#.utf8)
+        let first = try JSONDecoder().decode(ThoughtRecord.self, from: data)
+        let second = ThoughtRecord(text: "Check dashboard feed")
+        XCTAssertEqual(first.connections(in: [first, second]).map(\.id), [second.id])
+        let contrary = ThoughtRecord(text: "Do not check dashboard feed")
+        let candidates = first.connections(in: [contrary])
+        XCTAssertEqual(candidates.map(\.id), [contrary.id])
+        XCTAssertNil(candidates.first?.decision)
+        XCTAssertEqual(first.text, "Check dashboard feed")
+    }
+
     func testCaptureBeforeBrowsingPreservesOfflineHistory() async throws {
         let owner = UUID()
         account.thoughtOwner = owner
