@@ -519,11 +519,19 @@ final class CloudDashboardTests: XCTestCase {
         let vm = model()
         let original = selection()
         cloud.daily = { original }
-        cloud.active = original.items.map(\.reminder)
+        var pinned = original.items[1].reminder
+        pinned.recurrence = RecurrenceRule(frequency: "daily", interval: 1, unit: nil, alwaysInclude: true)
+        cloud.pages = [ReminderPage(items: [original.items[0].reminder], nextCursor: "a"),
+                       ReminderPage(items: [], nextCursor: "b"),
+                       ReminderPage(items: [pinned], nextCursor: nil)]
         await vm.refreshReminderStatus()
         var draft = try await vm.todayDraft()
-        XCTAssertEqual(cloud.activeRequests.last?.limit, 50)
-        XCTAssertEqual(cloud.activeRequests.last?.allTasks, false)
+        XCTAssertEqual(cloud.activeRequests.map(\.limit), [500, 500, 500])
+        XCTAssertTrue(cloud.activeRequests.allSatisfy { $0.allTasks })
+        XCTAssertEqual(draft.options.map(\.id), ["one", "two"])
+        XCTAssertEqual(draft.pinnedIDs, ["two"])
+        draft.toggle("two")
+        XCTAssertEqual(draft.selected, ["two", "one"])
         draft.toggle("one")
         XCTAssertEqual(vm.dailyTasks.map(\.id), ["one", "two"])
         XCTAssertEqual(store.snapshot?.tasks.count, 2)

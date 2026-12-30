@@ -765,7 +765,7 @@ final class DashboardViewModel: ObservableObject {
     func todayDraft() async throws -> TodayDraft {
         let current = session
         do {
-            let active = try await syncService.fetchActiveReminders()
+            let active = try await syncService.fetchActiveReminders(allTasks: true)
             guard session == current, let snapshot else { throw CancellationError() }
             return TodayDraft(snapshot: snapshot, active: active)
         } catch {
