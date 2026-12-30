@@ -601,6 +601,8 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.floatingbrain.tests;
+				SWIFT_INCLUDE_PATHS = "$(inherited) $(SRCROOT)/.voice/include";
+				LIBRARY_SEARCH_PATHS = "$(inherited) $(SRCROOT)/.voice/$(PLATFORM_NAME)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -618,6 +620,8 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.floatingbrain.tests;
+				SWIFT_INCLUDE_PATHS = "$(inherited) $(SRCROOT)/.voice/include";
+				LIBRARY_SEARCH_PATHS = "$(inherited) $(SRCROOT)/.voice/$(PLATFORM_NAME)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";

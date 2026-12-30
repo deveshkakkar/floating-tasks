@@ -34,3 +34,7 @@ scripts/tinyasr/package.sh
 ```
 
 Pass an existing clean checkout of the pinned revision as the first argument to reuse the trial source. The script checks the revision, model and header hashes, builds both simulator architectures and arm64 iOS, and generates the ignored .voice directory. Only the main target uses those libraries and copies the English-capable pack, Silero VAD and license files. For CI cache the generated directory keyed by package script, notices, Rust version and Xcode version. Never cache local signing files. Use a clean build when switching modes. A checkout without the generated directory supports typed capture. Verify the Voice directory and microphone description in a signed release before distribution.
+
+With the package prepared and an iPhone simulator booted, run `scripts/tinyasr/smoke.sh` with the simulator UDID. The check synthesizes a 48 kHz voice fixture locally, feeds it through the app’s converter and streaming decoder, and checks both partial and final text. It does not request microphone permission.
+
+Before a phone release, test permission denial, a second recording after cancellation, headset removal, a phone call, a switch to the background, and saving after relaunch offline. Check that an unfinished note never appears for a different account and that the widget and share extension contain no models.

@@ -16,6 +16,8 @@ The optional Photon integration processes messages through an external messaging
 
 The Pi adapter accesses DynamoDB directly, so its runtime needs temporary AWS credentials and a policy restricted to the intended user partition. Credential provisioning is not implemented by the Pi modules.
 
+Voice-enabled builds use TinyASR locally after the user taps Speak. The microphone stream and provisional transcript are held in memory. The app writes no audio files and sends no voice data for transcription. Only Save persists the reviewed thought. Sign-out clears the visible list while the protected account file stays on this device. Thoughts are outside the AWS account export. Removing the app can remove the only copy.
+
 ## Storage and retention
 
 | Location | Data and current behavior |
