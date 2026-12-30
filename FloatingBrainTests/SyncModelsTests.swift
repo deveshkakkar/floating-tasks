@@ -196,6 +196,22 @@ extension SyncModelsTests {
 }
 
 extension SyncModelsTests {
+    func testTaskQueryAppliesEachFilterIndependently() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let a = SyncReminder(externalID: "a", text: "Café", completed: false, source: "AI", createdAt: nil,
+                             modifiedAt: nil, dueAt: now, priority: 4, snoozedUntil: now)
+        let b = SyncReminder(externalID: "b", text: "Apple", completed: false, source: "PHOTON", createdAt: nil,
+                             modifiedAt: nil, dueAt: nil, priority: 5, snoozedUntil: now.addingTimeInterval(1))
+        let tasks = [a, b]
+        XCTAssertEqual(TaskQuery().results(in: tasks), tasks)
+        XCTAssertEqual(TaskQuery(text: " \n", order: .title).results(in: tasks), [b, a])
+        XCTAssertEqual(TaskQuery(text: " cafe ").results(in: tasks), [a])
+        XCTAssertEqual(TaskQuery(source: .message).results(in: tasks), [b])
+        XCTAssertEqual(TaskQuery(highPriority: true).results(in: tasks), [a])
+        XCTAssertEqual(TaskQuery(snoozedOnly: true).results(in: tasks, now: now), [b])
+        XCTAssertEqual(TaskQuery(deadline: .overdue).results(in: tasks, now: now), [])
+    }
+
     func testCombinedTaskFiltersAndMissingValuesSortLast() {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let a = SyncReminder(externalID: "a", text: "Café", completed: false, source: "AI", createdAt: nil,
