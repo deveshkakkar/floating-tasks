@@ -740,10 +740,12 @@ private struct BrainView: View {
     @State private var adding = false
 
     var body: some View {
-        let matches = viewModel.thoughts.filter { $0.matches(query) }
+        let thoughts = viewModel.thoughts ?? []
+        let matches = query.isEmpty ? thoughts : thoughts.filter { $0.matches(query) }
         List {
             if let error = viewModel.thoughtError { Text(error) }
-            else if viewModel.thoughts.isEmpty {
+            else if viewModel.thoughts == nil { ProgressView("Loading thoughts…") }
+            else if thoughts.isEmpty {
                 ContentUnavailableView("No thoughts yet", systemImage: "lightbulb",
                                        description: Text("Capture an idea before it disappears."))
             }
@@ -766,6 +768,7 @@ private struct BrainView: View {
                 }
             }
         }
+        .task { await viewModel.loadThoughtsIfNeeded() }
         .searchable(text: $query, prompt: "Find thoughts and follow-ups")
         .navigationTitle("Brain")
         .toolbar {

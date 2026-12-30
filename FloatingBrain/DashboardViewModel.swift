@@ -24,7 +24,7 @@ final class DashboardViewModel: ObservableObject {
     @Published private(set) var isLoadingAllTasks = false
     @Published private(set) var captureMessage: String?
     @Published private(set) var captureError: String?
-    @Published private(set) var thoughts: [ThoughtRecord] = []
+    @Published private(set) var thoughts: [ThoughtRecord]?
     private var pendingSave: CapturedTask?
     private var saving = false
     @Published private(set) var allTasksError: String?
@@ -97,7 +97,7 @@ final class DashboardViewModel: ObservableObject {
         foregroundSyncEnabled = state.authentication == .signedIn
             && foregroundSyncDefaults?.bool(forKey: Self.foregroundKey) == true
         restoreSnapshot()
-        loadThoughts(authenticationSession?.thoughtOwner)
+        configureThoughtStore(authenticationSession?.thoughtOwner)
     }
 
     private func restoreSnapshot() {
@@ -162,7 +162,7 @@ final class DashboardViewModel: ObservableObject {
                 sessionID = authenticationSession.sessionID ?? UUID()
                 foregroundSyncEnabled = state.authentication == .signedIn && foregroundSyncDefaults?.bool(forKey: Self.foregroundKey) == true
                 restoreSnapshot()
-                loadThoughts(authenticationSession.thoughtOwner)
+                configureThoughtStore(authenticationSession.thoughtOwner)
             } catch {
                 state.authentication = .restoreFailure(error)
                 return
@@ -572,15 +572,34 @@ final class DashboardViewModel: ObservableObject {
     private var thoughtStore: ThoughtStore?
     @Published private(set) var thoughtError: String?
 
-    private func loadThoughts(_ owner: UUID?) {
+    private var thoughtRead: Task<[ThoughtRecord], Error>?
+
+    private func configureThoughtStore(_ owner: UUID?) {
+        thoughtRead?.cancel()
+        thoughtRead = nil
         thoughtStore = nil
         thoughts = []
         thoughtError = nil
         guard state.authentication == .signedIn, let owner else { return }
-        let store = ThoughtStore(owner: owner)
-        thoughtStore = store
-        do { thoughts = try store.read() }
-        catch { thoughtError = "Couldn’t read saved thoughts. Unlock your phone and try again." }
+        thoughtStore = ThoughtStore(owner: owner)
+        thoughts = nil
+    }
+
+    func loadThoughtsIfNeeded() async {
+        guard thoughts == nil, thoughtRead == nil, let thoughtStore else { return }
+        let read = Task.detached(priority: .userInitiated) { try thoughtStore.read() }
+        thoughtRead = read
+        let result = await read.result
+        // A save or account change can supersede even a completed read awaiting publication.
+        guard thoughtRead == read else { return }
+        thoughtRead = nil
+        switch result {
+        case .success(let records):
+            thoughts = records
+            thoughtError = nil
+        case .failure:
+            thoughtError = "Couldn’t read saved thoughts. Unlock your phone and try again."
+        }
     }
 
     private func updateThoughts(_ change: (inout [ThoughtRecord]) -> Bool) -> Bool {
@@ -588,6 +607,8 @@ final class DashboardViewModel: ObservableObject {
             thoughtError = "Sign in again to save thoughts."
             return false
         }
+        thoughtRead?.cancel()
+        thoughtRead = nil
         do {
             var records = try thoughtStore.read()
             guard change(&records) else { return false }
@@ -754,7 +775,7 @@ final class DashboardViewModel: ObservableObject {
             sessionID = tokens.sessionID
             clearAccountData()
             state.authentication = .signedIn
-            loadThoughts(tokens.thoughtOwner)
+            configureThoughtStore(tokens.thoughtOwner)
             await refreshReminderStatus()
             await processPendingCaptures()
         } catch {
@@ -775,9 +796,7 @@ final class DashboardViewModel: ObservableObject {
     }
 
     private func clearAccountData() {
-        thoughtStore = nil
-        thoughts = []
-        thoughtError = nil
+        configureThoughtStore(nil)
         completedTasks = []
         historyError = nil
         loadingHistory = false
