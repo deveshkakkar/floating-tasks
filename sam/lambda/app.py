@@ -21,8 +21,6 @@ except ModuleNotFoundError:  # Local pure-function tests do not require the AWS 
 MAX_ITEMS = 500
 MAX_CAPTURE_ITEMS = 50
 MAX_ACTIVE_PAGE_SIZE = 50
-MAX_ALL_TASKS_PAGE_SIZE = 500
-MAX_ALL_TASKS_BODY_BYTES = 2 * 1024 * 1024
 MAX_TITLE_LENGTH = 500
 MAX_IDENTIFIER_BYTES = 900
 MAX_BODY_BYTES = 512 * 1024
@@ -720,6 +718,10 @@ def active_handler(event, _context):
         return response(401, {"error": "unauthorized"})
 
     return active_page(user_id, event.get("queryStringParameters") or {}, TABLE)
+
+
+MAX_ALL_TASKS_PAGE_SIZE = 500
+MAX_ALL_TASKS_BODY_BYTES = 2 * 1024 * 1024
 
 
 def active_page(user_id, query_parameters, table, *, for_agent=False):
