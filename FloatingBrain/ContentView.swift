@@ -124,6 +124,9 @@ struct ContentView: View {
         }
         .tint(FloatingBrainPalette.brandPrimary)
         .id(viewModel.state.authentication)
+        .onChange(of: shortcut.requestedAt, initial: true) { _, _ in presentShortcut() }
+        .onChange(of: phase) { _, _ in presentShortcut() }
+        .onChange(of: viewModel.state.authentication) { _, _ in captureMode = nil }
     }
 
     private enum CaptureMode: Int, Identifiable {
@@ -131,6 +134,14 @@ struct ContentView: View {
         var id: Int { rawValue }
     }
     @State private var captureMode: CaptureMode?
+    @ObservedObject private var shortcut = ThoughtShortcut.shared
+
+    private func presentShortcut() {
+        guard phase == .active,
+              shortcut.consume(signedIn: viewModel.state.authentication == .signedIn),
+              !adding, !editingToday, !reviewing, captureMode == nil else { return }
+        captureMode = .text
+    }
 
     private var settings: some View {
         ScrollView {

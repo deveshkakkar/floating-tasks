@@ -43,6 +43,8 @@ Tap **Type a thought** on Today, then **Save**. Open **Brain** to search the ori
 
 For offline English dictation, [prepare the TinyASR package](scripts/tinyasr/README.md#build-voice-support-in-floating-brain) before building. Tap **Speak**, allow microphone access, and tap **Stop recording** when finished. Review or correct the transcript before saving. Each recording lasts up to 45 seconds. Cancel discards the draft. Typed capture is available if microphone permission is denied or the optional model is absent.
 
+Choose **Capture Thought** in Shortcuts for an Action Button or Lock Screen shortcut, or say “Capture a thought in Floating Brain” to Siri. It opens the editor in the foreground. Recording requires tapping **Speak**. This shortcut never creates a task and discards stale or signed-out requests.
+
 ### Managing tasks and morning reminders
 
 In **All tasks**, use the menu beside a cloud task to edit its title, archive it or confirm deletion. Restore archived tasks from the archive button. Apple tasks stay under Apple Reminders control. New cloud captures no longer expire automatically. Older deployments need the [retention migration](scripts/README.md#retain-existing-cloud-tasks).
