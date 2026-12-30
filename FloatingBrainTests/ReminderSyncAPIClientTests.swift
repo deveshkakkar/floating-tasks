@@ -100,6 +100,14 @@ final class ReminderSyncAPIClientTests: XCTestCase {
         XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer access-token")
     }
 
+    func testOnlyAllTasksRequestsLargerActivePages() throws {
+        let builder = ReminderSyncAPIRequestBuilder(baseURL: URL(string: "https://api.example.com")!)
+        let regular = try builder.buildActiveRequest(accessToken: "token", limit: 999)
+        XCTAssertEqual(regular.url?.query, "limit=50")
+        let bulk = try builder.buildActiveRequest(accessToken: "token", limit: 999, cursor: "abc", allTasks: true)
+        XCTAssertEqual(bulk.url?.query, "limit=500&view=allTasks&cursor=abc")
+    }
+
     func testActiveRequestSupportsPaginationParameters() throws {
         let cursor = "cursor/value?part=1&next=%23#section with space"
         let request = try ReminderSyncAPIRequestBuilder(baseURL: URL(string: "https://api.example.com")!).buildActiveRequest(

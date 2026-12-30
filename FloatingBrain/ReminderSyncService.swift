@@ -4,7 +4,7 @@ protocol ReminderSyncService {
     func sync(reminders: [SyncReminder], listName: String) async -> SyncResult
     func fetchDailySelection() async throws -> DailySelectionResponse
     func checkBackend() async -> BackendDiagnostics
-    func fetchActiveRemindersPage(limit: Int, cursor: String?) async throws -> ReminderPage
+    func fetchActiveRemindersPage(limit: Int, cursor: String?, allTasks: Bool) async throws -> ReminderPage
     func fetchArchivedReminders() async throws -> [ArchivedReminder]
     func restoreReminder(withID externalID: String) async throws
     func completeReminder(withID externalID: String) async throws
@@ -36,7 +36,7 @@ struct UnconfiguredReminderSyncService: ReminderSyncService {
         )
     }
 
-    func fetchActiveRemindersPage(limit: Int, cursor: String?) async throws -> ReminderPage {
+    func fetchActiveRemindersPage(limit: Int, cursor: String?, allTasks: Bool) async throws -> ReminderPage {
         throw ReminderSyncAPIError.missingAccessToken
     }
 
@@ -58,13 +58,15 @@ struct UnconfiguredReminderSyncService: ReminderSyncService {
 }
 
 extension ReminderSyncService {
-    func fetchActiveReminders() async throws -> [SyncReminder] {
+    func fetchActiveReminders(allTasks: Bool = false) async throws -> [SyncReminder] {
         var items: [SyncReminder] = []
         var seen = Set<String>()
         var cursor: String?
         repeat {
             try Task.checkCancellation()
-            let page = try await fetchActiveRemindersPage(limit: 50, cursor: cursor)
+            let page = try await fetchActiveRemindersPage(limit: allTasks ? 500 : 50, cursor: cursor, allTasks: allTasks)
+            try Task.checkCancellation()
+            if page.nextCursor == "" { throw ReminderSyncAPIError.invalidResponse }
             items.append(contentsOf: page.items)
             cursor = page.nextCursor
             if let cursor, !seen.insert(cursor).inserted { throw ReminderSyncAPIError.invalidResponse }
