@@ -364,8 +364,8 @@ struct TaskQuery: Equatable {
 
     func results(in tasks: [SyncReminder], now: Date = Date(), calendar: Calendar = .current) -> [SyncReminder] {
         let term = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let matches = tasks.filter { task in
-            if !term.isEmpty && !task.text.localizedStandardContains(term) { return false }
+        let needsFiltering = !term.isEmpty || snoozedOnly || highPriority || source != .any || deadline != .any
+        let matches = needsFiltering ? tasks.filter { task in
             if snoozedOnly && !task.isSnoozed(at: now) { return false }
             if highPriority && !(1...4).contains(task.priority) { return false }
             switch source {
@@ -375,13 +375,14 @@ struct TaskQuery: Equatable {
             case .capture: if task.source != "SHARE_EXTENSION" { return false }
             case .message: if task.source != "PHOTON" { return false }
             }
+            if !term.isEmpty && !task.text.localizedStandardContains(term) { return false }
             switch deadline {
             case .any: return true
             case .none: return task.dueAt == nil
             case .overdue: return task.dueAt.map { $0 < now && !task.completed } ?? false
             case .today: return task.dueAt.map { calendar.isDate($0, inSameDayAs: now) } ?? false
             }
-        }
+        } : tasks
         switch order {
         case .original: return matches
         case .title: return matches.sorted { $0.text.localizedStandardCompare($1.text) == .orderedAscending }
