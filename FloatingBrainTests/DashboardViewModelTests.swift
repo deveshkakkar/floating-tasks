@@ -389,10 +389,13 @@ final class CloudDashboardTests: XCTestCase {
         let first = try JSONDecoder().decode(ThoughtRecord.self, from: data)
         let second = ThoughtRecord(text: "Check dashboard feed")
         XCTAssertEqual(first.connections(in: [first, second]).map(\.id), [second.id])
-        let contrary = ThoughtRecord(text: "Do not check dashboard feed")
-        let candidates = first.connections(in: [contrary])
-        XCTAssertEqual(candidates.map(\.id), [contrary.id])
-        XCTAssertNil(candidates.first?.decision)
+        for phrase in ["Do not check", "Don’t check", "Never check", "Avoid", "Stop checking"] {
+            var contrary = ThoughtRecord(text: phrase + " dashboard feed")
+            XCTAssertTrue(first.connections(in: [contrary]).isEmpty)
+            XCTAssertTrue(contrary.connections(in: [first]).isEmpty)
+            contrary.decisions = [first.id: .linked]
+            XCTAssertEqual(first.connections(in: [contrary]).first?.decision, .linked)
+        }
         XCTAssertEqual(first.text, "Check dashboard feed")
     }
 

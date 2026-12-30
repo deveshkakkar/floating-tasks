@@ -59,9 +59,14 @@ extension ThoughtRecord {
         "think", "can", "new", "some", "our", "your", "are", "was", "has", "now", "not", "use"
     ]
 
-    private static func words(_ text: String) -> Set<String> {
-        Set(text.lowercased().split { !$0.isLetter && !$0.isNumber }
-            .filter { $0.count >= 3 }.map(String.init)).subtracting(ignored)
+    private static let negatives: Set<String> = ["no", "not", "never", "avoid", "stop", "without", "cannot"]
+
+    private static func words(_ text: String) -> (terms: Set<String>, negative: Bool) {
+        let normalized = text.lowercased().replacingOccurrences(of: "’", with: "'")
+            .replacingOccurrences(of: "n't", with: " not")
+        let tokens = Set(normalized.split { !$0.isLetter && !$0.isNumber }.map(String.init))
+        let terms = tokens.filter { $0.count >= 3 }.subtracting(ignored).subtracting(negatives)
+        return (terms, !tokens.isDisjoint(with: negatives))
     }
 
     // Compare individual passages so the quoted evidence always explains the match.
@@ -77,7 +82,10 @@ extension ThoughtRecord {
             let passages = [(other.text, other.capturedAt)] + other.followUps.map { ($0.text, $0.createdAt) }
             for (passage, date) in passages {
                 let terms = Self.words(passage)
-                let common = sources.map { $0.intersection(terms) }.max { $0.count < $1.count } ?? []
+                let common = sources.compactMap { source -> Set<String>? in
+                    guard decision != nil || source.negative == terms.negative else { return nil }
+                    return source.terms.intersection(terms.terms)
+                }.max { $0.count < $1.count } ?? []
                 guard decision != nil || common.count >= 2 else { continue }
                 if let best, best.commonWords.count > common.count ||
                     (best.commonWords.count == common.count && best.date >= date) { continue }

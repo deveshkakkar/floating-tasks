@@ -26,6 +26,12 @@ python3 scripts/check.py
 
 For Python and configuration checks only, use `python3 scripts/check.py --python-only`. See [scripts/README.md](scripts/README.md) for the individual checks. GitHub Actions additionally validates the SAM template, scans for secrets, audits npm dependencies, and runs iOS tests on macOS.
 
+## Explore related thoughts
+
+In Brain, open a thought and choose **Explore connections**. The app compares original wording and dated follow-ups on this device. It shows up to five suggestions with at least two shared terms after skipping short words and common English words. Check the quoted passage and open its source before linking. The matcher skips common English negations when only one passage has them. It can still miss differences in intent.
+
+**Link thoughts** keeps both originals. **Keep separate** hides the suggestion in both directions. Unlink a saved connection or open **Kept separate** to undo a dismissal. **Exclude from connections** hides a thought from matching and hides its existing links while enabled. The thought stays searchable in Brain. These decisions are stored locally. Older builds may discard them when rewriting the local file. Exploring creates no cloud tasks, research requests or notifications.
+
 ## Run the iOS app
 
 Use Xcode on macOS with an iOS 17 or newer SDK. Open `FloatingBrain.xcodeproj` and select the **FloatingBrain** scheme. The app can build without cloud configuration; sign-in and sync become available after you configure your own backend.
@@ -36,12 +42,6 @@ Use Xcode on macOS with an iOS 17 or newer SDK. Open `FloatingBrain.xcodeproj` a
 4. For a device build, set your own `DEVELOPMENT_TEAM` and provision the app and both extensions. If changing identifiers, update the app, share extension, and widget bundle IDs; all three entitlements; and the App Group identifiers in `SharedCapture` and `SharedWidgetData` consistently.
 5. Sign in and use **Add task** to save a fictional task. Check **All tasks** for the result. Use **Edit Today** to set a daily target from 1 to 10 (default 3). **Pick N for me** previews a random set of available tasks. Tap it again to reshuffle. Save updates Today, the widget and the dashboard. Cancel keeps your previous choices.
 6. To import Apple tasks, create a Reminders list named **Floating Brain**, add some sample tasks, and connect it in Settings. Review the sync behavior below before uploading.
-
-### Explore related thoughts
-
-In Brain, open a thought and choose **Explore connections**. The app compares original wording and dated follow-ups on this device. It shows up to five suggestions with at least two shared terms after skipping short words and common English words. Check the quoted passage and open its source before linking. Similar wording can describe opposite intentions.
-
-**Link thoughts** keeps both originals. **Keep separate** hides the suggestion in both directions. Unlink a saved connection or open **Kept separate** to undo a dismissal. **Exclude from connections** hides a thought from matching and hides its existing links while enabled. The thought stays searchable in Brain. These decisions are stored locally. Older builds may discard them when rewriting the local file. Exploring creates no cloud tasks, research requests or notifications.
 
 ### Managing tasks and morning reminders
 
