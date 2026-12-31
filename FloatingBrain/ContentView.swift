@@ -134,7 +134,7 @@ struct ContentView: View {
                 }
             }
             .task {
-                await viewModel.processPendingCaptures()
+                CaptureInbox.quarantineLegacy()
                 await SyncIntentHandler.shared.register {
                     await viewModel.syncNow()
                 }
@@ -203,6 +203,9 @@ struct ContentView: View {
                 }
                 NavigationLink { ExportTasksView(viewModel: viewModel) } label: {
                     Label("Export my data", systemImage: "square.and.arrow.up")
+                }
+                NavigationLink { AccountRemovalView(viewModel: viewModel) } label: {
+                    Label("Delete account", systemImage: "trash").foregroundStyle(.red)
                 }
                 NavigationLink { DebugInfoView(viewModel: viewModel) } label: {
                     Label("Diagnostics", systemImage: "stethoscope")
@@ -1054,6 +1057,10 @@ private struct MemoryActivityView: View {
                 Text("Live shows a connection on Today when you save or browse thoughts. Daily digest waits for your local time. Quiet keeps updates here. No push alerts or external research.")
             }
             if let error = viewModel.thoughtError { Text(error) }
+            Section("Explore") {
+                NavigationLink("Local insights and interests") { InsightsView(viewModel: viewModel) }
+                NavigationLink("Agent work and evidence") { AgentWorkView(viewModel: viewModel) }
+            }
             if let records = viewModel.thoughts {
                 let pending = records.filter { $0.pendingTaskTitle != nil && $0.isPrivate != true }
                 if !pending.isEmpty {
@@ -1212,6 +1219,12 @@ private struct ThoughtDetailView: View {
                     }
                 }
                 if let current = viewModel.thoughts?.first(where: { $0.id == thought.id }), current.isPrivate != true {
+                    Section("Explore this thought") {
+                        NavigationLink("Local insights") { ResearchView(viewModel: viewModel, thought: current) }
+                        NavigationLink("Review a research request") {
+                            AgentWorkView(viewModel: viewModel, prefillTitle: current.text, sourceThoughtID: current.id)
+                        }
+                    }
                     Section("Take action") {
                         if let date = current.taskCreatedAt {
                             Text("Copied to All Tasks on " + date.formatted())
@@ -1404,6 +1417,7 @@ private struct IntegrationsView: View {
     @Environment(\.scenePhase) private var phase
     @State private var items: [Integration] = []
     @State private var name = ""
+    @State private var role = ""
     @State private var reads = true
     @State private var writes = false
     @State private var edits = false
@@ -1431,19 +1445,28 @@ private struct IntegrationsView: View {
             } else {
                 Section("New connection") {
                     TextField("Name", text: $name)
-                    Toggle("Read tasks", isOn: $reads)
-                    Toggle("Submit suggestions", isOn: $writes)
-                    Toggle("Edit cloud tasks", isOn: $edits)
-                    Toggle("Complete cloud tasks", isOn: $completes)
-                    if edits || completes {
-                        Text("This agent can change non-repeating cloud tasks without asking you first. Apple reminders are excluded.")
-                            .font(.footnote)
+                    Picker("Connection type", selection: $role) {
+                        Text("Tasks").tag("")
+                        Text("Reviewed research only").tag("work:research")
+                        Text("Linked outcomes only").tag("work:outcome")
+                    }
+                    if role.isEmpty {
+                        Toggle("Read tasks", isOn: $reads)
+                        Toggle("Submit suggestions", isOn: $writes)
+                        Toggle("Edit cloud tasks", isOn: $edits)
+                        Toggle("Complete cloud tasks", isOn: $completes)
+                        if edits || completes {
+                            Text("This agent can change non-repeating cloud tasks without asking you first. Apple reminders are excluded.")
+                                .font(.footnote)
+                        }
+                    } else {
+                        Text("This token can fetch its approved requests and report results. It cannot browse or edit your task list.")
                     }
                     Picker("Expires in", selection: $days) {
                         ForEach([7, 30, 90, 180, 365], id: \.self) { Text("\($0) days").tag($0) }
                     }
                     Button("Create token") { perform { try await create() } }
-                        .disabled(busy || (!reads && !writes && !edits && !completes) || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || name.count > 100)
+                        .disabled(busy || (role.isEmpty && !reads && !writes && !edits && !completes) || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || name.count > 100)
                 }
             }
             if let error {
@@ -1504,6 +1527,7 @@ private struct IntegrationsView: View {
         if writes { scopes.append("suggestions:write") }
         if edits { scopes.append("tasks:edit") }
         if completes { scopes.append("tasks:complete") }
+        if !role.isEmpty { scopes = [role] }
         let body = try JSONSerialization.data(withJSONObject: ["name": name, "scopes": scopes, "expiresInDays": days])
         let credential: NewCredential = try await viewModel.ownerRequest("integrations", body: body)
         edits = false

@@ -1,6 +1,14 @@
-# Account deletion readiness
+# Account removal
 
-The deployed app supports export and sign-out. Neither deletes the account. The inventory below is read-only. There is no deletion endpoint or automated cleanup job yet.
+The deletion endpoint is disabled by default. **Do not enable on a personal stack.** First verify two disposable users on an isolated beta stack. The current development deployment does not have this worker.
+
+## Request and recovery
+
+When enabled, Settings requires typing DELETE, confirming, then a fresh ephemeral login for the same Cognito subject. The first POST to `/v1/account/delete` with action `prepare` stores only a short-lived challenge digest. Cancellation leaves no queued deletion. The confirming POST requires action `confirm`, the challenge, confirmation string DELETE and an access token authenticated after preparation and within five minutes. A queued request cannot be cancelled.
+
+The owner-specific marker in the ACCOUNT_REMOVAL partition fences API requests, agent work, scheduled picks and Photon writes. After two minutes the scheduled worker disables the identity, conditionally deletes linked integration indexes, removes owner rows, then clears every version and delete marker under the exact owner prefix. It deletes the Cognito identity last. Each retry starts at the first remaining page. A completed marker remains to prevent stale sessions and static integrations recreating data. Investigate worker invocation errors and preserve the marker until cleanup has been independently verified. Do not disable the worker with unfinished jobs.
+
+The device clears its current owner data on acknowledged acceptance. Recheck after lost responses. Other offline devices, legacy unowned queues, exports, provider records and operational logs may require separate cleanup. Apple Reminders originals are preserved. Test actual IAM, in-flight writers, deletion of the identity by subject, orphaned index handling and interruption before enabling for real users.
 
 ## Inventory for a synthetic account
 
@@ -11,14 +19,6 @@ python3 scripts/account_inventory.py --region "$REGION" --table "$TABLE" --bucke
 ```
 
 The output counts owner rows, linked integration indexes, event versions and delete markers. It excludes task bodies, tokens and identifiers. The script follows all pages and fails on an unexpected owner or prefix. It cannot detect an orphaned integration index after its owner row disappears. Preserve the index references until removal has been verified. Counts can change during active writes.
-
-## Proposed deletion sequence
-
-1. Offer export in Settings. Explain what will remain, including original Apple reminders and user-saved exports. Require a fresh interactive Cognito sign-in for the same subject and a separate destructive confirmation. A silent token refresh must not count as reauthentication. Cancellation before confirmation leaves the account untouched.
-2. Derive the subject exclusively from the verified identity. Persist one durable job per subject outside the data being removed. Reject owner writes, agent requests, scheduled selections, Apple sync and Photon deliveries for that subject. Account for in-flight writes and existing JWTs. Disable access and invalidate refresh sessions.
-3. Revoke integrations. Remove each lookup index conditionally on its owner before deleting its owner row. Process the owner partition in pages and retry unprocessed writes. Enumerate every version and delete marker under the exact owner event prefix. Check individual failures even when the batch succeeds.
-4. Verify empty storage after writers have stopped. Delete the Cognito identity last. A missing identity on retry is safe only when the job has already verified the data cleanup. Keep the minimum receipt needed for retry and prevent outstanding tokens or static scheduler configuration from recreating data.
-5. On confirmed acceptance, clear the local session, shared widget snapshot and queue, pending notifications and account-owned drafts. Coordinate offline devices at their next authenticated contact. Never delete EventKit originals. Unattributed shared drafts need an ownership policy before automatic removal.
 
 ## Release checks
 

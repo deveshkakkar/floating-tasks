@@ -80,7 +80,7 @@ extension ThoughtRecord {
 
     private static let negatives: Set<String> = ["no", "not", "never", "avoid", "stop", "without", "cannot"]
 
-    fileprivate static func words(_ text: String) -> (terms: Set<String>, negative: Bool) {
+    static func words(_ text: String) -> (terms: Set<String>, negative: Bool) {
         let normalized = text.lowercased().replacingOccurrences(of: "’", with: "'")
             .replacingOccurrences(of: "n't", with: " not")
         let tokens = Set(normalized.split { !$0.isLetter && !$0.isNumber }.map(String.init))
@@ -151,34 +151,17 @@ struct ThoughtStore {
     }
 }
 
-final class CaptureInbox {
+enum CaptureInbox {
     static let appGroup = "group.com.floatingbrain.app"
-    private static let key = "pending-captures"
 
-    private let defaults: UserDefaults
-
-    init(defaults: UserDefaults? = UserDefaults(suiteName: appGroup)) {
-        self.defaults = defaults ?? .standard
-    }
-
-    func append(_ capture: CapturedTask) {
-        var captures = pending()
-        captures.append(capture)
-        save(captures)
-    }
-
-    func pending() -> [CapturedTask] {
-        guard let data = defaults.data(forKey: Self.key) else { return [] }
-        return (try? JSONDecoder().decode([CapturedTask].self, from: data)) ?? []
-    }
-
-    func remove(ids: Set<UUID>) {
-        save(pending().filter { !ids.contains($0.id) })
-    }
-
-    private func save(_ captures: [CapturedTask]) {
-        guard let data = try? JSONEncoder().encode(captures) else { return }
-        defaults.set(data, forKey: Self.key)
+    // Pre-owner queues have no reliable identity. Retain their bytes, never auto-upload.
+    static func quarantineLegacy(in defaults: UserDefaults? = UserDefaults(suiteName: appGroup)) {
+        guard let defaults, let bytes = defaults.data(forKey: "pending-captures") else { return }
+        let key = "unassigned-captures-" + UUID().uuidString
+        defaults.set(bytes, forKey: key)
+        if defaults.data(forKey: key) == bytes && defaults.data(forKey: "pending-captures") == bytes {
+            defaults.removeObject(forKey: "pending-captures")
+        }
     }
 }
 

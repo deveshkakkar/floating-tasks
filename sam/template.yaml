@@ -3,6 +3,11 @@ Transform: AWS::Serverless-2016-10-31
 Description: Floating Brain development environment.
 
 Parameters:
+  EnableAccountDeletion:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: Enable only after isolated deletion and recovery checks.
   RefreshTokenDays:
     Type: Number
     Default: 30
@@ -38,6 +43,9 @@ Parameters:
     Default: ''
     NoEcho: true
     Description: Photon webhook signing secret returned when the webhook is registered.
+
+Conditions:
+  DeletionEnabled: !Equals [!Ref EnableAccountDeletion, 'true']
 
 Globals:
   Function:
@@ -175,9 +183,10 @@ Resources:
     Type: AWS::Serverless::Function
     Properties:
       CodeUri: lambda/
-      Handler: app.handler
+      Handler: access_guard.handler
       Environment:
         Variables:
+          GUARDED_HANDLER: app.handler
           DAILY_SELECTION_USER_ID: !Ref DailySelectionUserId
           PHOTON_USER_ID: !Ref PhotonUserId
           PHOTON_ALLOWED_SENDER: !Ref PhotonAllowedSender
@@ -294,15 +303,81 @@ Resources:
             Path: /photon/webhook
             Method: POST
 
+  AccountDeletionFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: lambda/
+      Handler: account_deletion.handler
+      Environment:
+        Variables:
+          ACCOUNT_DELETION_ENABLED: !Ref EnableAccountDeletion
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:PutItem]
+              Resource: !GetAtt FloatingBrainTable.Arn
+              Condition:
+                ForAllValues:StringEquals:
+                  dynamodb:LeadingKeys: [ACCOUNT_REMOVAL]
+      Events:
+        RequestRemoval:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FloatingBrainHttpApi
+            Path: /account/delete
+            Method: POST
+            Auth:
+              Authorizer: CognitoAuthorizer
+
+  AccountDeletionWorker:
+    Type: AWS::Serverless::Function
+    Condition: DeletionEnabled
+    Properties:
+      CodeUri: lambda/
+      Handler: account_deletion.worker
+      Timeout: 120
+      ReservedConcurrentExecutions: 1
+      Environment:
+        Variables:
+          ACCOUNT_DELETION_ENABLED: 'true'
+          DELETION_POOL: !Ref FloatingBrainUserPool
+          HISTORY_BUCKET_NAME: !Ref FloatingBrainHistoryBucket
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:DeleteItem, dynamodb:PutItem]
+              Resource: !GetAtt FloatingBrainTable.Arn
+            - Effect: Allow
+              Action: [cognito-idp:AdminDisableUser, cognito-idp:AdminDeleteUser]
+              Resource: !GetAtt FloatingBrainUserPool.Arn
+            - Effect: Allow
+              Action: [s3:ListBucketVersions]
+              Resource: !GetAtt FloatingBrainHistoryBucket.Arn
+              Condition:
+                StringLike:
+                  s3:prefix: 'users/*/events/*'
+            - Effect: Allow
+              Action: [s3:DeleteObjectVersion, s3:DeleteObject]
+              Resource: !Sub "${FloatingBrainHistoryBucket.Arn}/users/*/events/*"
+      Events:
+        Cleanup:
+          Type: Schedule
+          Properties:
+            Schedule: rate(5 minutes)
+
   AccountExportFunction:
     Type: AWS::Serverless::Function
     Properties:
       CodeUri: lambda/
-      Handler: account_export.export_handler
+      Handler: access_guard.handler
+      Environment:
+        Variables:
+          GUARDED_HANDLER: account_export.export_handler
       Policies:
         - Statement:
             - Effect: Allow
               Action:
+                - dynamodb:GetItem
                 - dynamodb:Query
               Resource: !GetAtt FloatingBrainTable.Arn
       Events:
@@ -319,7 +394,10 @@ Resources:
     Type: AWS::Serverless::Function
     Properties:
       CodeUri: lambda/
-      Handler: integrations.integration_handler
+      Handler: access_guard.handler
+      Environment:
+        Variables:
+          GUARDED_HANDLER: integrations.integration_handler
       Policies:
         - Statement:
             - Effect: Allow
@@ -351,7 +429,10 @@ Resources:
     Type: AWS::Serverless::Function
     Properties:
       CodeUri: lambda/
-      Handler: integrations.agent_handler
+      Handler: access_guard.handler
+      Environment:
+        Variables:
+          GUARDED_HANDLER: integrations.agent_handler
       Policies:
         - Statement:
             - Effect: Allow
@@ -373,7 +454,10 @@ Resources:
     Type: AWS::Serverless::Function
     Properties:
       CodeUri: lambda/
-      Handler: agent_mutations.handler
+      Handler: access_guard.handler
+      Environment:
+        Variables:
+          GUARDED_HANDLER: agent_mutations.handler
       Policies:
         - Statement:
             - Effect: Allow
@@ -396,7 +480,10 @@ Resources:
     Type: AWS::Serverless::Function
     Properties:
       CodeUri: lambda/
-      Handler: suggestions.review
+      Handler: access_guard.handler
+      Environment:
+        Variables:
+          GUARDED_HANDLER: suggestions.review
       Policies:
         - Statement:
             - Effect: Allow
@@ -429,7 +516,10 @@ Resources:
     Type: AWS::Serverless::Function
     Properties:
       CodeUri: lambda/
-      Handler: suggestions.submit
+      Handler: access_guard.handler
+      Environment:
+        Variables:
+          GUARDED_HANDLER: suggestions.submit
       Policies:
         - Statement:
             - Effect: Allow
@@ -444,6 +534,52 @@ Resources:
             ApiId: !Ref FloatingBrainHttpApi
             Path: /agent/suggestions
             Method: POST
+            Auth:
+              Authorizer: AgentAuthorizer
+
+  OwnerWorkFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: lambda/
+      Handler: access_guard.handler
+      Environment:
+        Variables:
+          GUARDED_HANDLER: agent_work.owner_handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:ConditionCheckItem]
+              Resource: !GetAtt FloatingBrainTable.Arn
+      Events:
+        OwnerWork:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FloatingBrainHttpApi
+            Path: /work
+            Method: ANY
+            Auth:
+              Authorizer: CognitoAuthorizer
+
+  AgentWorkFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: lambda/
+      Handler: access_guard.handler
+      Environment:
+        Variables:
+          GUARDED_HANDLER: agent_work.agent_handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:PutItem, dynamodb:ConditionCheckItem]
+              Resource: !GetAtt FloatingBrainTable.Arn
+      Events:
+        AgentWork:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FloatingBrainHttpApi
+            Path: /agent/work
+            Method: ANY
             Auth:
               Authorizer: AgentAuthorizer
 
