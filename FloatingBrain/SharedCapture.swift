@@ -19,12 +19,27 @@ struct CapturedTask: Codable, Equatable, Identifiable {
     }
 }
 
+struct BrainExport: Encodable {
+    let schemaVersion = 1
+    let exportedAt = Date()
+    let thoughts: [ThoughtRecord]
+}
+
 struct ThoughtRecord: Codable, Equatable, Identifiable {
     let id: UUID
     let text: String
     let capturedAt: Date
     var followUps: [ThoughtFollowUp]
     var isPrivate: Bool?
+    var splitFrom: UUID?
+
+    var splitLines: [String] {
+        var seen = Set<String>()
+        return text.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && seen.insert($0).inserted }
+    }
+
     var taskCreatedAt: Date?
     var pendingTaskTitle: String?
     var returnDismissed: Bool?
@@ -79,6 +94,7 @@ extension ThoughtRecord {
         let sources = ([text] + followUps.map(\.text)).map(Self.words)
         var results = [ThoughtConnection]()
         for other in records where other.id != id && other.isPrivate != true {
+            if splitFrom == other.id || other.splitFrom == id { continue }
             if Task.isCancelled { return [] }
             let decision = decisions?[other.id] ?? other.decisions?[id]
             if decision == .dismissed && !includeDismissed { continue }
@@ -207,7 +223,7 @@ struct Rediscovery: Identifiable {
         var best: Rediscovery?
         for old in records {
             if Task.isCancelled { return nil }
-            guard old.id != recent.id, old.isPrivate != true,
+            guard old.id != recent.id, old.isPrivate != true, old.splitFrom != recent.id, recent.splitFrom != old.id,
                   old.capturedAt < recent.capturedAt, old.taskCreatedAt == nil, old.pendingTaskTitle == nil,
                   old.returnDismissed != true, (old.returnAfter ?? .distantPast) <= now,
                   old.decisions?[recent.id] != .dismissed, recent.decisions?[old.id] != .dismissed else { continue }

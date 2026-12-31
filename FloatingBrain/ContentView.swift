@@ -1181,6 +1181,7 @@ private struct ThoughtDetailView: View {
     let thought: ThoughtRecord
     @State private var followUp = ""
     @State private var reviewingTask: ThoughtRecord?
+    @State private var splitting: ThoughtRecord?
 
     var body: some View {
         NavigationStack {
@@ -1223,6 +1224,16 @@ private struct ThoughtDetailView: View {
                         }
                     }
                 }
+                if let current = viewModel.thoughts?.first(where: { $0.id == thought.id }),
+                   current.splitLines.count > 1 {
+                    Section("Separate ideas") {
+                        if viewModel.thoughts?.contains(where: { $0.splitFrom == current.id }) == true {
+                            Text("The individual thoughts are saved beside this original in Brain.")
+                        } else {
+                            Button("Review individual lines") { splitting = current }
+                        }
+                    }
+                }
                 Section("Follow-ups") {
                     ForEach(thought.followUps) { item in
                         VStack(alignment: .leading) {
@@ -1239,6 +1250,22 @@ private struct ThoughtDetailView: View {
                         }
                     }
                     .disabled(followUp.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            .sheet(item: $splitting) { source in
+                NavigationStack {
+                    List {
+                        Text("Each distinct nonempty line becomes a local thought with the same date and privacy setting. The original stays intact. Later privacy changes apply to each copy separately.")
+                        ForEach(source.splitLines, id: \.self) { Text($0) }
+                        if let error = viewModel.thoughtError { Text(error) }
+                        Button("Save \(source.splitLines.count) thoughts") {
+                            if viewModel.splitThought(source) { splitting = nil }
+                        }
+                    }
+                    .navigationTitle("Review lines")
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) { Button("Cancel") { splitting = nil } }
+                    }
                 }
             }
             .sheet(item: $reviewingTask) { current in
@@ -1784,11 +1811,20 @@ private struct ExportTasksView: View {
     @State private var document: ExportDocument?
     @State private var showingPicker = false
     @State private var preparing = false
+    @State private var localExport = false
     @State private var message: String?
 
     var body: some View {
         Form {
-            Section("Included in the JSON file") {
+            Section("Brain on this device") {
+                Text("Includes private thoughts, follow-ups, links and task review titles for this account. The JSON file is unencrypted. Save it somewhere you trust.")
+                Button("Save local Brain JSON…") {
+                    message = nil
+                    localExport = true
+                    preparing = true
+                }.disabled(preparing || showingPicker)
+            }
+            Section("Cloud data") {
                 Text("Cloud tasks, including completed and archived items, saved daily selections, suggestions and integration details.")
                 Text("Excludes passwords, tokens, local drafts and historical backups.")
             }
@@ -1797,7 +1833,8 @@ private struct ExportTasksView: View {
                     ProgressView("Preparing export…")
                     Button("Cancel", role: .cancel) { preparing = false }
                 } else {
-                    Button("Save JSON file…") {
+                    Button("Save cloud JSON file…") {
+                        localExport = false
                         message = nil
                         preparing = true
                     }
@@ -1812,18 +1849,20 @@ private struct ExportTasksView: View {
         .task(id: preparing) {
             guard preparing else { return }
             do {
-                let data = try await viewModel.exportCloudData()
+                let data: Data
+                if localExport { data = try await viewModel.exportBrain() }
+                else { data = try await viewModel.exportCloudData() }
                 try Task.checkCancellation()
                 document = ExportDocument(data: data)
                 showingPicker = true
             } catch {
                 guard !Task.isCancelled else { return }
-                message = "Couldn’t prepare the export. Check your connection and try again."
+                message = localExport ? "Couldn’t read local thoughts. Unlock your phone and retry." : "Couldn’t prepare the export. Check your connection and try again."
             }
             preparing = false
         }
         .fileExporter(isPresented: $showingPicker, document: document, contentType: .json,
-                      defaultFilename: "Floating Brain") { result in
+                      defaultFilename: localExport ? "Floating Brain Thoughts" : "Floating Brain") { result in
             document = nil
             switch result {
             case .success: message = "Export saved."

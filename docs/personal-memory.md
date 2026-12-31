@@ -27,6 +27,11 @@ Use a synthetic account and fictional notes. Record the build number, iOS versio
 7. Interrupt recording with a phone call, headset removal, app backgrounding, and a second tap. Confirm that the app returns to a usable state and does not save partial audio as a thought.
 8. Repeat the same phrase twice. Confirm that both captures have distinct IDs and that neither becomes a task automatically.
 
+### Split and export
+
+1. Open a private thought containing two ideas on separate lines and a duplicate. Cancel the preview and confirm there are no new notes. Save the split once and verify two private copies plus the intact original.
+2. In airplane mode export local Brain JSON. Verify the synthetic original, follow-ups, dates and copies. Cancel and repeat. A second account should never see the first account’s data. Delete synthetic test files when finished.
+
 ### Connections and privacy
 
 1. Capture an older thought about a Raspberry Pi display and a later follow-up about an agent dashboard feed. Explore connections and confirm that the quoted passage and date identify the later evidence.
