@@ -2,6 +2,14 @@ import XCTest
 @testable import FloatingBrain
 
 final class AgentWorkTests: XCTestCase {
+    func testReviewFingerprintChangesWithNewEvidence() {
+        var note = ThoughtRecord(text: "Private wording")
+        let before = AgentWorkDecision.revision(of: note)
+        XCTAssertEqual(before.count, 64)
+        note.followUps.append(ThoughtFollowUp(text: "New evidence"))
+        XCTAssertNotEqual(AgentWorkDecision.revision(of: note), before)
+    }
+
     func testDecisionUsesSeparateApprovalActionAndOutcomeKind() throws {
         let decision = AgentWorkDecision(action: "approve", id: UUID(), kind: "outcome",
                                          integrationId: nil, title: "Verify deployment",

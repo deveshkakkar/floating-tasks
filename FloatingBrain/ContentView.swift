@@ -134,7 +134,7 @@ struct ContentView: View {
                 }
             }
             .task {
-                await viewModel.processPendingCaptures()
+                CaptureInbox.quarantineLegacy()
                 await SyncIntentHandler.shared.register {
                     await viewModel.syncNow()
                 }

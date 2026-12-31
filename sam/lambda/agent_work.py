@@ -39,7 +39,7 @@ def _list(event, owner, agent=None, scope=None):
         if agent and (row["integrationId"] != agent or row["status"] != "APPROVED"
                       or WORK_SCOPES[row["kind"]] != scope or row["validUntil"] <= time.time()):
             continue
-        items.append({k: v for k, v in row.items() if k not in ("PK", "SK", "entityType")})
+        items.append({k: v for k, v in row.items() if k not in ("PK", "SK", "entityType", "sourceRevision")})
     last = page.get("LastEvaluatedKey")
     return response(200, {"items": items, "nextCursor": last["SK"][5:] if last else None})
 
@@ -131,7 +131,7 @@ def _change(event, owner, agent=None, scope=None):
         TABLE.put_item(Item=dict(prior, status="CANCELLED"), ConditionExpression="#s = :approved",
                        ExpressionAttributeNames={"#s": "status"}, ExpressionAttributeValues={":approved": "APPROVED"})
         return response(200, {"ok": True})
-    if body.get("action") != "approve" or set(body) - {"action","id","kind","title","integrationId","externalId","modifiedAt","autoComplete","dailyLimit"}:
+    if body.get("action") != "approve" or set(body) - {"action","id","kind","title","integrationId","externalId","modifiedAt","autoComplete","dailyLimit","sourceRevision"}:
         raise ValueError()
     kind, agent_id, title = body["kind"], body["integrationId"], body["title"]
     scope = WORK_SCOPES[kind]
@@ -145,6 +145,10 @@ def _change(event, owner, agent=None, scope=None):
     if type(auto) is not bool or (kind == "research" and (auto or "externalId" in body or "modifiedAt" in body)):
         raise ValueError()
     fields = dict(kind=kind, integrationId=agent_id, title=title.strip(), autoComplete=auto)
+    if "sourceRevision" in body:
+        if kind != "research" or not re.fullmatch("[a-f0-9]{64}", body["sourceRevision"]):
+            raise ValueError()
+        fields["sourceRevision"] = body["sourceRevision"]
     if kind == "research":
         limit = body.get("dailyLimit", 1)
         if type(limit) is not int or not 1 <= limit <= 10:
@@ -155,7 +159,8 @@ def _change(event, owner, agent=None, scope=None):
         app.validate_timestamp(body["modifiedAt"], required=True)
         fields.update(externalId=body["externalId"], modifiedAt=body["modifiedAt"])
     if prior:
-        if prior["status"] != "CANCELLED" and all(prior.get(k)==v for k,v in fields.items()):
+        if (prior["status"] != "CANCELLED" and prior.get("sourceRevision") == fields.get("sourceRevision")
+                and all(prior.get(k) == v for k, v in fields.items())):
             return response(200, {"ok":True})
         return response(409, {"error":"work_changed"})
     row = dict(key, **fields, entityType="WORK", id=ident, status="APPROVED",

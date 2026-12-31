@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import SwiftUI
 
 struct AgentWorkItem: Decodable, Identifiable, Equatable {
@@ -52,6 +53,13 @@ struct AgentWorkDecision: Encodable, Equatable {
     let autoComplete: Bool?
 
     var dailyLimit: Int? = nil
+    var sourceRevision: String? = nil
+
+    static func revision(of thought: ThoughtRecord) -> String {
+        // Only a pseudonymous fingerprint goes to the server. Bind to original and follow-up IDs.
+        let identity = ([thought.id] + thought.followUps.map(\.id)).map(\.uuidString).joined(separator: "|")
+        return SHA256.hash(data: Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
 
     static func cancel(_ id: UUID) -> Self {
         Self(action: "cancel", id: id, kind: nil, integrationId: nil, title: nil,
@@ -100,14 +108,16 @@ struct AgentWorkView: View {
         guard !clean.isEmpty, clean.unicodeScalars.count <= 500,
               eligible.contains(where: { $0.id == integrationID }),
               kind != "outcome" || selected != nil else { return nil }
+        var fingerprint: String?
         if let sourceThoughtID {
             guard let source = viewModel.thoughts?.first(where: { $0.id == sourceThoughtID }),
                   source.isPrivate != true, source.text == prefillTitle else { return nil }
+            fingerprint = AgentWorkDecision.revision(of: source)
         }
         guard kind != "research" || (researchLimit > 0 && !viewModel.memoryPreferences.pauseMatching) else { return nil }
         return AgentWorkDecision(action: "approve", id: requestID, kind: kind, integrationId: integrationID,
                                  title: clean, externalId: selected?.externalId, modifiedAt: selected?.modifiedAt,
-                                 autoComplete: kind == "outcome" && autoComplete, dailyLimit: kind == "research" ? researchLimit : nil)
+                                 autoComplete: kind == "outcome" && autoComplete, dailyLimit: kind == "research" ? researchLimit : nil, sourceRevision: fingerprint)
     }
 
     var body: some View {

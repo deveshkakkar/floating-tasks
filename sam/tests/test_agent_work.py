@@ -139,6 +139,13 @@ class WorkTests(unittest.TestCase):
         self.assertEqual(self.approve(dailyLimit=2)["statusCode"], 200)
         self.assertEqual(len(self.table.transactions), 1)
 
+    def test_source_revision_replay_cannot_change_or_remove_fingerprint(self):
+        self.assertEqual(self.approve(sourceRevision="a"*64)["statusCode"], 200)
+        self.assertEqual(self.approve(sourceRevision="a"*64)["statusCode"], 200)
+        self.assertEqual(self.approve(sourceRevision="b"*64)["statusCode"], 409)
+        self.assertEqual(self.approve()["statusCode"], 409)
+        self.assertNotIn("sourceRevision", mod.agent_handler(event("GET"), None)["body"])
+
     def test_invalid_uuid_and_later_job(self):
         self.assertEqual(mod.owner_handler(event("POST", {"action":"approve", "id":"bad", "kind":"research", "integrationId":"agent", "title":"x"}), None)["statusCode"], 400)
         self.table.rows[("USER#owner", "WORK#00000000-0000-4000-8000-000000000005")] = {"PK":"USER#owner", "SK":"WORK#00000000-0000-4000-8000-000000000005", "entityType":"WORK", "id":"00000000-0000-4000-8000-000000000005", "status":"APPROVED", "integrationId":"agent", "kind":"research", "title":"later", "validUntil":time.time()+100}

@@ -2,6 +2,20 @@ import XCTest
 @testable import FloatingBrain
 
 final class AccountRemovalTests: XCTestCase {
+    func testUnassignedCaptureCannotReplayOnAnotherAccount() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let legacy = try JSONEncoder().encode([CapturedTask(text: "Old owner")])
+        defaults.set(legacy, forKey: "pending-captures")
+        CaptureInbox.quarantineLegacy(in: defaults)
+        CaptureInbox.quarantineLegacy(in: defaults)
+        XCTAssertNil(defaults.data(forKey: "pending-captures"))
+        let keys = defaults.dictionaryRepresentation().keys.filter { $0.hasPrefix("unassigned-captures-") }
+        XCTAssertEqual(keys.count, 1)
+        XCTAssertEqual(defaults.data(forKey: try XCTUnwrap(keys.first)), legacy)
+    }
+
     func testCleanupIsRepeatableAndScopedToOwner() throws {
         let directory = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

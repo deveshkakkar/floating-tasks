@@ -296,6 +296,9 @@ final class DashboardViewModel: ObservableObject {
 
     func clearRemovedAccount(_ owner: UUID) throws {
         guard memoryOwner == owner else { throw CancellationError() }
+        CaptureInbox.quarantineLegacy()
+        widgetStore.pendingCompletions = []
+        publish(nil)
         try LocalRemoval.clear(owner: owner, shares: shareInbox)
         if let memoryKey { UserDefaults.standard.removeObject(forKey: memoryKey) }
         signOut()
@@ -341,25 +344,6 @@ final class DashboardViewModel: ObservableObject {
         }
         if importedTask && current == session {
             await loadAllTasks(afterImport: true)
-        }
-    }
-
-    func processPendingCaptures() async {
-        guard state.authentication == .signedIn else { return }
-
-        let current = session
-        let inbox = CaptureInbox()
-        let captures = inbox.pending()
-        guard !captures.isEmpty else { return }
-
-        do {
-            try await syncService.capture(tasks: captures)
-            guard current == session else { return }
-            inbox.remove(ids: Set(captures.map(\.id)))
-            try await loadDailyTasksFromServer()
-        } catch {
-            if current == session { handleSessionError(error) }
-            // Keep captures queued for the next refresh when the network is unavailable.
         }
     }
 
@@ -1004,7 +988,7 @@ final class DashboardViewModel: ObservableObject {
             state.authentication = .signedIn
             configureThoughtStore(tokens.thoughtOwner)
             await refreshReminderStatus()
-            await processPendingCaptures()
+            await importShares()
         } catch {
             authenticationError = error.localizedDescription
         }
