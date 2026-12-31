@@ -2,20 +2,53 @@ import UIKit
 import UniformTypeIdentifiers
 
 final class ShareViewController: UIViewController {
+    private var presented = false
+
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        guard !presented else { return }
+        presented = true
         Task { await captureSharedContent() }
     }
 
     private func captureSharedContent() async {
+        guard let inbox = SharedDropInbox.shared, let owner = inbox.activeOwner else {
+            showFailure("Open Floating Brain and sign in before sharing.")
+            return
+        }
         guard let text = await sharedText()?.trimmingCharacters(in: .whitespacesAndNewlines),
               !text.isEmpty else {
             extensionContext?.cancelRequest(withError: ShareCaptureError.noText)
             return
         }
+        let capture = CapturedTask(text: text)
+        let alert = UIAlertController(title: "Save to Floating Brain", message: text, preferredStyle: .alert)
+        func add(_ title: String, destination: SharedDropInbox.Destination) {
+            let action = UIAlertAction(title: title, style: .default) { [weak self] _ in
+                do {
+                    try inbox.enqueue(capture, destination: destination, owner: owner)
+                    self?.extensionContext?.completeRequest(returningItems: nil)
+                } catch {
+                    self?.extensionContext?.cancelRequest(withError: ShareCaptureError.saveFailed)
+                }
+            }
+            alert.addAction(action)
+            if destination == .brain { alert.preferredAction = action }
+        }
+        add("Private thought on this device", destination: .brain)
+        if text.unicodeScalars.count <= 500 { add("Create cloud task", destination: .task) }
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { [weak self] _ in
+            self?.extensionContext?.cancelRequest(withError: CocoaError(.userCancelled))
+        })
+        present(alert, animated: true)
+    }
 
-        CaptureInbox().append(CapturedTask(text: text))
-        extensionContext?.completeRequest(returningItems: nil)
+    private func showFailure(_ message: String) {
+        let alert = UIAlertController(title: "Sharing unavailable", message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "OK", style: .default) { [weak self] _ in
+            self?.extensionContext?.cancelRequest(withError: ShareCaptureError.saveFailed)
+        })
+        present(alert, animated: true)
     }
 
     private func sharedText() async -> String? {
@@ -23,7 +56,7 @@ final class ShareViewController: UIViewController {
 
         // Share sheets often expose a web page title as attributedContentText
         // alongside the actual URL attachment. Prefer the URL so a website
-        // share remains actionable after it reaches DynamoDB.
+        // share retains its destination in either Brain or All Tasks.
         for item in extensionItems {
             for attachment in item.attachments ?? [] {
                 guard attachment.hasItemConformingToTypeIdentifier(UTType.url.identifier),
@@ -72,9 +105,12 @@ final class ShareViewController: UIViewController {
 }
 
 private enum ShareCaptureError: LocalizedError {
-    case noText
+    case noText, saveFailed
 
     var errorDescription: String? {
-        "No shareable text was found."
+        switch self {
+        case .noText: return "No shareable text was found."
+        case .saveFailed: return "Couldn’t save this share. Open Floating Brain and try again."
+        }
     }
 }

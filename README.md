@@ -36,6 +36,10 @@ For a multi-line thought, open **Review individual lines** to preview one though
 
 **Settings → Export my data → Save local Brain JSON** works offline and includes private thoughts. Save it to a trusted destination. Cloud JSON remains a separate file.
 
+## Save from the Share Sheet
+
+Open the signed-in app once after updating. Share a webpage or text to Floating Brain Capture and choose a private local thought or an explicit cloud task. Reopen the app to import. The task option is available for text up to 500 Unicode scalars. A private share stays excluded from matching until you change it in Brain.
+
 ## Review an idea before acting
 
 Choose **Review as a task** on a non-private thought. Edit the title and check where it will go before choosing **Create in All Tasks**. Cancel sends nothing. Each thought supports one task copy. A failed response leaves the approved title available for retry with the same ID. Changing privacy later does not remove an existing cloud copy.

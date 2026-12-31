@@ -10,7 +10,7 @@ Provide the affected commit, prerequisites, impact, and a minimal reproduction w
 
 ## Data flow and access
 
-When authorized, the iOS app reads reminders from the `Floating Brain` list. Sync sends active task identifiers and text, plus completion events containing completed reminder text for history, to your configured AWS API. Cognito authenticates app and companion requests; the API derives the user partition from the JWT subject. The share extension queues text locally until the app uploads it.
+When authorized, the iOS app reads reminders from the `Floating Brain` list. Sync sends active task identifiers and text, plus completion events containing completed reminder text for history, to your configured AWS API. Cognito authenticates app and companion requests; the API derives the user partition from the JWT subject. The share extension queues each link or text in a protected App Group file under the active account identifier. Brain shares import locally as private thoughts. Only explicit cloud task shares use the task upload path. Pending files remain for that account after sign-out. Legacy task and Siri queues are separate.
 
 The optional Photon integration processes messages through an external messaging provider. Its webhook verifies signature freshness and an exact configured sender; it does not filter conversation type or direction. The separate companion replies only to inbound iMessage messages from its configured sender in a direct conversation, and ignores groups, SMS, RCS, and unknown service metadata. Deploying either integration expands the places where task content and phone identifiers are processed. Use accounts and conversations you control.
 
