@@ -1,4 +1,5 @@
 import AppIntents
+import Combine
 import Foundation
 
 enum SyncIntentError: LocalizedError, Equatable {
@@ -66,9 +67,42 @@ struct AddFloatingBrainTaskIntent: AppIntent {
     }
 }
 
+// Keep a cold-launch request until SwiftUI becomes active. Never persist it.
+@MainActor
+final class ThoughtShortcut: ObservableObject {
+    static let shared = ThoughtShortcut()
+    @Published private(set) var requestedAt: Date?
+
+    func request(now: Date = Date()) { requestedAt = now }
+
+    func consume(signedIn: Bool, now: Date = Date()) -> Bool {
+        guard let requestedAt else { return false }
+        self.requestedAt = nil
+        return signedIn && (0..<10).contains(now.timeIntervalSince(requestedAt))
+    }
+}
+
+struct CaptureThoughtIntent: AppIntent {
+    static let title: LocalizedStringResource = "Capture Thought"
+    static let description = IntentDescription("Open a private thought in Floating Brain. Tap Speak to dictate or type a note.")
+    static var openAppWhenRun: Bool = true
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        ThoughtShortcut.shared.request()
+        return .result()
+    }
+}
+
 struct FloatingBrainShortcuts: AppShortcutsProvider {
     @AppShortcutsBuilder
     static var appShortcuts: [AppShortcut] {
+        AppShortcut(
+            intent: CaptureThoughtIntent(),
+            phrases: ["Capture a thought in \(.applicationName)"],
+            shortTitle: "Capture Thought",
+            systemImageName: "lightbulb"
+        )
         AppShortcut(
             intent: AddFloatingBrainTaskIntent(),
             phrases: [

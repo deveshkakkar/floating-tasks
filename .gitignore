@@ -33,3 +33,8 @@ Config/Local*.xcconfig
 *.p12
 *.mobileprovision
 !Config/Local.xcconfig.example
+
+# Generated offline speech artifacts
+/.voice/
+/.voice-source/
+/.voice-build.*/

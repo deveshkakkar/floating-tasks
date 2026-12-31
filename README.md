@@ -30,7 +30,13 @@ For Python and configuration checks only, use `python3 scripts/check.py --python
 
 In Brain, open a thought and choose **Explore connections**. The app compares original wording and dated follow-ups on this device. It shows up to five suggestions with at least two shared terms after skipping short words and common English words. Check the quoted passage and open its source before linking. The matcher skips common English negations when only one passage has them. It can still miss differences in intent.
 
-**Link thoughts** keeps both originals. **Keep separate** hides the suggestion in both directions. Unlink a saved connection or open **Kept separate** to undo a dismissal. **Exclude from connections** hides a thought from matching and hides its existing links while enabled. The thought stays searchable in Brain. These decisions are stored locally. Older builds may discard them when rewriting the local file. Exploring creates no cloud tasks, research requests or notifications.
+**Link thoughts** keeps both originals. **Keep separate** hides the suggestion in both directions. Unlink a saved connection or open **Kept separate** to undo a dismissal. **Keep private** hides a thought from matching and hides its existing links while enabled. The thought stays searchable in Brain. These decisions are stored locally. Older builds may discard them when rewriting the local file. Exploring creates no cloud tasks, research requests or notifications.
+
+## Review an idea before acting
+
+Choose **Review as a task** on a non-private thought. Edit the title and check where it will go before choosing **Create in All Tasks**. Cancel sends nothing. Each thought supports one task copy. A failed response leaves the approved title available for retry with the same ID. Changing privacy later does not remove an existing cloud copy.
+
+Open **Activity** from Today for pending saves, local connections and task receipts. Live shows at most one connection below the plan after saving or browsing thoughts. Daily digest uses the latest eligible note at the chosen local cutoff. Quiet hides the Today prompt. Pause disables automatic matching. These are in-app controls and do not schedule notifications. See the [release guide](docs/personal-memory.md).
 
 ## Run the iOS app
 
@@ -42,6 +48,14 @@ Use Xcode on macOS with an iOS 17 or newer SDK. Open `FloatingBrain.xcodeproj` a
 4. For a device build, set your own `DEVELOPMENT_TEAM` and provision the app and both extensions. If changing identifiers, update the app, share extension, and widget bundle IDs; all three entitlements; and the App Group identifiers in `SharedCapture` and `SharedWidgetData` consistently.
 5. Sign in and use **Add task** to save a fictional task. Check **All tasks** for the result. Use **Edit Today** to set a daily target from 1 to 10 (default 3). **Pick N for me** previews a random set of available tasks. Tap it again to reshuffle. Save updates Today, the widget and the dashboard. Cancel keeps your previous choices.
 6. To import Apple tasks, create a Reminders list named **Floating Brain**, add some sample tasks, and connect it in Settings. Review the sync behavior below before uploading.
+
+### Capture an idea
+
+Tap **Type a thought** on Today, then **Save**. Open **Brain** to search the original wording and add dated follow-ups. These notes stay local to the account on this device. They do not enter the task list, agent feed or cloud export.
+
+For offline English dictation, [prepare the TinyASR package](scripts/tinyasr/README.md#build-voice-support-in-floating-brain) before building. Tap **Speak**, allow microphone access, and tap **Stop recording** when finished. Review or correct the transcript before saving. Each recording lasts up to 45 seconds. Cancel discards the draft. Typed capture is available if microphone permission is denied or the optional model is absent.
+
+Choose **Capture Thought** in Shortcuts for an Action Button or Lock Screen shortcut, or say “Capture a thought in Floating Brain” to Siri. It opens the editor in the foreground. Recording requires tapping **Speak**. This shortcut never creates a task and discards stale or signed-out requests.
 
 ### Managing tasks and morning reminders
 

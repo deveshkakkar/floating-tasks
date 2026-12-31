@@ -25,6 +25,10 @@ struct ThoughtRecord: Codable, Equatable, Identifiable {
     let capturedAt: Date
     var followUps: [ThoughtFollowUp]
     var isPrivate: Bool?
+    var taskCreatedAt: Date?
+    var pendingTaskTitle: String?
+    var returnDismissed: Bool?
+    var returnAfter: Date?
     var decisions: [UUID: ConnectionDecision]?
 
     func matches(_ query: String) -> Bool {
@@ -61,7 +65,7 @@ extension ThoughtRecord {
 
     private static let negatives: Set<String> = ["no", "not", "never", "avoid", "stop", "without", "cannot"]
 
-    private static func words(_ text: String) -> (terms: Set<String>, negative: Bool) {
+    fileprivate static func words(_ text: String) -> (terms: Set<String>, negative: Bool) {
         let normalized = text.lowercased().replacingOccurrences(of: "’", with: "'")
             .replacingOccurrences(of: "n't", with: " not")
         let tokens = Set(normalized.split { !$0.isLetter && !$0.isNumber }.map(String.init))
@@ -159,5 +163,62 @@ final class CaptureInbox {
     private func save(_ captures: [CapturedTask]) {
         guard let data = try? JSONEncoder().encode(captures) else { return }
         defaults.set(data, forKey: Self.key)
+    }
+}
+
+enum MemoryMode: String, Codable, CaseIterable {
+    case live = "Live"
+    case digest = "Daily digest"
+    case quiet = "Quiet"
+}
+
+struct MemoryPreferences: Codable, Equatable {
+    var mode: MemoryMode = .live
+    var digestMinute = 18 * 60
+    var pauseMatching = false
+
+    func cutoff(at now: Date, calendar: Calendar = .current) -> Date {
+        guard mode == .digest else { return now }
+        return calendar.date(bySettingHour: digestMinute / 60, minute: digestMinute % 60,
+                             second: 0, of: now) ?? now
+    }
+
+    func mayPresent(at now: Date, calendar: Calendar = .current) -> Bool {
+        guard !pauseMatching, mode != .quiet else { return false }
+        return now >= cutoff(at: now, calendar: calendar)
+    }
+}
+
+struct Rediscovery: Identifiable {
+    let original: ThoughtRecord
+    let evidence: ThoughtRecord
+    let words: [String]
+    var id: UUID { evidence.id }
+
+    // Only a new capture with new information can prompt a return.
+    static func find(in records: [ThoughtRecord], now: Date = Date(), cutoff: Date? = nil) -> Self? {
+        guard let recent = records.first(where: { record in
+            record.isPrivate != true && record.capturedAt <= (cutoff ?? now)
+                && record.capturedAt <= now && record.capturedAt > now.addingTimeInterval(-7 * 86400)
+                && record.taskCreatedAt == nil && record.pendingTaskTitle == nil
+                && record.returnDismissed != true && (record.returnAfter ?? .distantPast) <= now
+        }) else { return nil }
+        let terms = ThoughtRecord.words(recent.text)
+        var best: Rediscovery?
+        for old in records {
+            if Task.isCancelled { return nil }
+            guard old.id != recent.id, old.isPrivate != true,
+                  old.capturedAt < recent.capturedAt, old.taskCreatedAt == nil, old.pendingTaskTitle == nil,
+                  old.returnDismissed != true, (old.returnAfter ?? .distantPast) <= now,
+                  old.decisions?[recent.id] != .dismissed, recent.decisions?[old.id] != .dismissed else { continue }
+            if old.text.localizedCaseInsensitiveCompare(recent.text) == .orderedSame { continue }
+            let prior = ThoughtRecord.words(old.text)
+            guard terms.negative == prior.negative,
+                  !terms.terms.isSubset(of: prior.terms) else { continue }
+            let shared = prior.terms.intersection(terms.terms)
+            guard shared.count >= 3, shared.count > (best?.words.count ?? 0) else { continue }
+            best = Rediscovery(original: old, evidence: recent, words: shared.sorted())
+        }
+        return best
     }
 }
