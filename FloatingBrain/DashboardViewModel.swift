@@ -298,6 +298,7 @@ final class DashboardViewModel: ObservableObject {
         guard !importingShares, state.authentication == .signedIn, let owner = shareOwner,
               let shareInbox else { return }
         let current = session
+        var importedTask = false
         importingShares = true
         defer { if current == session { importingShares = false } }
         do {
@@ -317,9 +318,10 @@ final class DashboardViewModel: ObservableObject {
                 captureMessage = "Shared thoughts saved in Brain."
             }
             for drop in drops where drop.destination == .task {
-                guard current == session, !Task.isCancelled else { return }
+                guard current == session, !Task.isCancelled else { break }
                 try await syncService.capture(tasks: [drop.capture])
                 guard current == session else { return }
+                importedTask = true
                 try shareInbox.acknowledge(drop.capture.id, owner: owner)
                 captureMessage = "Shared task saved to All Tasks."
             }
@@ -327,6 +329,9 @@ final class DashboardViewModel: ObservableObject {
             guard current == session else { return }
             handleSessionError(error)
             if current == session { captureError = "Couldn’t finish importing shares. Open the app again to retry." }
+        }
+        if importedTask && current == session {
+            await loadAllTasks(afterImport: true)
         }
     }
 
@@ -374,19 +379,24 @@ final class DashboardViewModel: ObservableObject {
         if current == session { backendDiagnostics = result }
     }
 
-    func loadAllTasks() async {
-        let current = session
-        guard state.authentication == .signedIn, !isLoadingAllTasks else { return }
+    private var allTasksRevision = 0
 
+    func loadAllTasks(afterImport: Bool = false) async {
+        let current = session
+        guard state.authentication == .signedIn, afterImport || !isLoadingAllTasks else { return }
+
+        // An earlier request may have read the list before the share was saved.
+        allTasksRevision += 1
+        let request = allTasksRevision
         isLoadingAllTasks = true
         allTasksError = nil
-        defer { isLoadingAllTasks = false }
+        defer { if request == allTasksRevision { isLoadingAllTasks = false } }
         do {
             let tasks = try await syncService.fetchActiveReminders(allTasks: true)
-            guard current == session else { return }
+            guard current == session, request == allTasksRevision else { return }
             allTasks = tasks
         } catch {
-            guard current == session else { return }
+            guard current == session, request == allTasksRevision else { return }
             handleSessionError(error)
             allTasksError = error.localizedDescription
         }

@@ -370,8 +370,14 @@ final class CloudDashboardTests: XCTestCase {
         await vm.importShares()
         XCTAssertEqual(vm.thoughts?.count, 1)
         XCTAssertEqual(try inbox.pending(owner).map(\.capture.id), [task.id])
+        XCTAssertTrue(cloud.activeRequests.isEmpty)
         cloud.failSave = false
+        cloud.active = [SyncReminder(externalID: "shared", text: task.text, completed: false,
+                                     createdAt: nil, modifiedAt: nil, dueAt: nil, priority: 0)]
         await vm.importShares()
+        XCTAssertEqual(vm.allTasks, cloud.active)
+        XCTAssertEqual(cloud.activeRequests.count, 1)
+        XCTAssertEqual(cloud.activeRequests.first?.allTasks, true)
         XCTAssertEqual(cloud.saves.map(\.id), [task.id, task.id])
         XCTAssertTrue(try inbox.pending(owner).isEmpty)
         try inbox.enqueue(note, destination: .brain, owner: owner)
