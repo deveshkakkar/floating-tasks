@@ -131,6 +131,10 @@ def _safe_record(item):
         return _daily(item)
     if sk.startswith("SUGGESTION#"):
         return _suggestion(item)
+    if sk.startswith("WORK#") and item.get("entityType") == "WORK":
+        return {"type": "agentWork", **{k: item[k] for k in (
+            "id", "kind", "integrationId", "status", "title", "createdAt", "externalId", "modifiedAt",
+            "autoComplete", "result", "source", "full", "reportedAt", "validUntil") if k in item}}
     if sk.startswith("AGENT_CHANGE#"):
         return {"type": "agentChange", "integrationId": item.get("integrationId"),
                 "action": item.get("action"), "createdAt": item.get("createdAt")}

@@ -10,7 +10,8 @@ import app
 
 TABLE = app.TABLE
 MAX_NAME = 100
-SCOPES = {"tasks:read", "suggestions:write", "tasks:edit", "tasks:complete"}
+WORK_SCOPES = {"work:research", "work:outcome"}
+SCOPES = {"tasks:read", "suggestions:write", "tasks:edit", "tasks:complete"} | WORK_SCOPES
 
 
 def response(status, body):
@@ -92,6 +93,8 @@ def integration_handler(event, _context):
             return response(400, {"error": "invalid_name"})
         if not isinstance(scopes, list) or not scopes or not all(isinstance(scope, str) and scope in SCOPES for scope in scopes):
             return response(400, {"error": "invalid_scopes"})
+        if WORK_SCOPES.intersection(scopes) and len(scopes) != 1:
+            return response(400, {"error": "isolated_scope_required"})
         if type(days) is not int or not 1 <= days <= 3650:
             return response(400, {"error": "invalid_expiry"})
         integration_id = uuid.uuid4().hex

@@ -62,6 +62,14 @@ class IntegrationTests(unittest.TestCase):
         token_event = {"version": "2.0", "routeArn": "arn", "identitySource": ["Bearer " + body["token"]]}
         self.assertFalse(mod.authorizer(token_event, None)["isAuthorized"])
 
+    def test_work_credentials_are_exclusive(self):
+        for scope in ("work:outcome", "work:research"):
+            for additional in ("tasks:read", "tasks:edit", "tasks:complete", "suggestions:write", "work:research"):
+                event = cognito_event(body={"name":"Dedicated", "scopes":[scope, additional]})
+                self.assertEqual(mod.integration_handler(event, None)["statusCode"], 400)
+            event = cognito_event(body={"name":"Dedicated", "scopes":[scope]})
+            self.assertEqual(mod.integration_handler(event, None)["statusCode"], 201)
+
     def test_new_write_scopes_are_issued_independently(self):
         for scope in ("tasks:edit", "tasks:complete"):
             created = mod.integration_handler(cognito_event(body={"name": "Desk", "scopes": [scope]}), None)
