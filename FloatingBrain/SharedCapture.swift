@@ -80,7 +80,7 @@ extension ThoughtRecord {
 
     private static let negatives: Set<String> = ["no", "not", "never", "avoid", "stop", "without", "cannot"]
 
-    fileprivate static func words(_ text: String) -> (terms: Set<String>, negative: Bool) {
+    static func words(_ text: String) -> (terms: Set<String>, negative: Bool) {
         let normalized = text.lowercased().replacingOccurrences(of: "’", with: "'")
             .replacingOccurrences(of: "n't", with: " not")
         let tokens = Set(normalized.split { !$0.isLetter && !$0.isNumber }.map(String.init))

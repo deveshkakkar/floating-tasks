@@ -78,7 +78,7 @@ struct FloatingBrainApp: App {
         }
     }
 
-    private static func presentationAnchor() -> ASPresentationAnchor {
+    static func presentationAnchor() -> ASPresentationAnchor {
         UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
             .flatMap(\.windows)

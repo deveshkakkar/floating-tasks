@@ -46,6 +46,14 @@ Choose **Review as a task** on a non-private thought. Edit the title and check w
 
 Open **Activity** from Today for pending saves, local connections and task receipts. Live shows at most one connection below the plan after saving or browsing thoughts. Daily digest uses the latest eligible note at the chosen local cutoff. Quiet hides the Today prompt. Pause disables automatic matching. These are in-app controls and do not schedule notifications. See the [release guide](docs/personal-memory.md).
 
+## Personal workflows
+
+Activity → Local insights and interests offers opt-in, on-device prompts and themes. Set a daily limit or pause analysis. Tracking an interest is optional. The feature does not measure hours spent or use a paid provider.
+
+[Reviewed agent work](docs/agent-work.md) uses separate credentials created in Settings → Integrations. Each approved request goes to one connection. A trusted outcome report can complete a specifically linked non-repeating cloud task only with the owner's explicit opt-in. The report remains in Activity after undo.
+
+Use the [combined pilot](docs/combined-pilot.md) for verification. [Account removal](docs/account-deletion.md) remains disabled by default.
+
 ## Run the iOS app
 
 Use Xcode on macOS with an iOS 17 or newer SDK. Open `FloatingBrain.xcodeproj` and select the **FloatingBrain** scheme. The app can build without cloud configuration; sign-in and sync become available after you configure your own backend.

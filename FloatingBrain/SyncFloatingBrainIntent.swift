@@ -4,12 +4,14 @@ import Foundation
 
 enum SyncIntentError: LocalizedError, Equatable {
     case notConfigured
+    case tooLong
     case emptyTask
 
     var errorDescription: String? {
         switch self {
         case .notConfigured:
             "Floating Brain sync is not configured yet."
+        case .tooLong: "Task titles can contain up to 500 characters."
         case .emptyTask:
             "Tell me what task to add."
         }
@@ -62,8 +64,12 @@ struct AddFloatingBrainTaskIntent: AppIntent {
             throw SyncIntentError.emptyTask
         }
 
-        CaptureInbox().append(CapturedTask(text: trimmedTask))
-        return .result(dialog: "Added \(trimmedTask) to Floating Brain.")
+        guard let inbox = SharedDropInbox.shared, let owner = inbox.activeOwner else {
+            throw SyncIntentError.notConfigured
+        }
+        guard trimmedTask.unicodeScalars.count <= 500 else { throw SyncIntentError.tooLong }
+        try inbox.enqueue(CapturedTask(text: trimmedTask), destination: .task, owner: owner)
+        return .result(dialog: "Queued the task for your next visit to Floating Brain.")
     }
 }
 

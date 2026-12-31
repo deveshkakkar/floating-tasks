@@ -8,6 +8,9 @@
 
 /* Begin PBXBuildFile section */
 		AB1100000000000000000001 /* VoiceCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB1100000000000000000002 /* VoiceCapture.swift */; };
+		AFC200000000000000000002 /* AccountRemoval.swift in Sources */ = {isa = PBXBuildFile; fileRef = AFC200000000000000000001 /* AccountRemoval.swift */; };
+		AFC100000000000000000002 /* PersonalResearch.swift in Sources */ = {isa = PBXBuildFile; fileRef = AFC100000000000000000001 /* PersonalResearch.swift */; };
+		AFC000000000000000000002 /* AgentWork.swift in Sources */ = {isa = PBXBuildFile; fileRef = AFC000000000000000000001 /* AgentWork.swift */; };
 		AC0000000000000000000002 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000002 /* PrivacyInfo.xcprivacy */; };
 		AC0000000000000000000001 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000001 /* PrivacyInfo.xcprivacy */; };
 		AC0000000000000000000000 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000000 /* PrivacyInfo.xcprivacy */; };
@@ -21,6 +24,9 @@
 		A10000000000000000000018 /* DashboardViewModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000002A /* DashboardViewModelTests.swift */; };
 		A10000000000000000000019 /* SyncModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000002B /* SyncModels.swift */; };
 		A1000000000000000000001A /* SyncModelsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000002C /* SyncModelsTests.swift */; };
+		AFC210000000000000000002 /* AccountRemovalTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AFC210000000000000000001 /* AccountRemovalTests.swift */; };
+		AFC110000000000000000002 /* PersonalResearchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AFC110000000000000000001 /* PersonalResearchTests.swift */; };
+		AFC010000000000000000002 /* AgentWorkTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AFC010000000000000000001 /* AgentWorkTests.swift */; };
 		A1000000000000000000001B /* KeychainTokenStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000002D /* KeychainTokenStore.swift */; };
 		A1000000000000000000001C /* AuthenticationSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000002E /* AuthenticationSession.swift */; };
 		A1000000000000000000001D /* KeychainTokenStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000002F /* KeychainTokenStoreTests.swift */; };
@@ -93,6 +99,9 @@
 
 /* Begin PBXFileReference section */
 		AB1100000000000000000002 /* VoiceCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceCapture.swift; sourceTree = "<group>"; };
+		AFC200000000000000000001 /* AccountRemoval.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountRemoval.swift; sourceTree = "<group>"; };
+		AFC100000000000000000001 /* PersonalResearch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PersonalResearch.swift; sourceTree = "<group>"; };
+		AFC000000000000000000001 /* AgentWork.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentWork.swift; sourceTree = "<group>"; };
 		AB0000000000000000000002 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		AB0000000000000000000001 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		AB0000000000000000000000 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
@@ -109,6 +118,9 @@
 		A1000000000000000000002A /* DashboardViewModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardViewModelTests.swift; sourceTree = "<group>"; };
 		A1000000000000000000002B /* SyncModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncModels.swift; sourceTree = "<group>"; };
 		A1000000000000000000002C /* SyncModelsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncModelsTests.swift; sourceTree = "<group>"; };
+		AFC210000000000000000001 /* AccountRemovalTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountRemovalTests.swift; sourceTree = "<group>"; };
+		AFC110000000000000000001 /* PersonalResearchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PersonalResearchTests.swift; sourceTree = "<group>"; };
+		AFC010000000000000000001 /* AgentWorkTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentWorkTests.swift; sourceTree = "<group>"; };
 		A1000000000000000000002D /* KeychainTokenStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainTokenStore.swift; sourceTree = "<group>"; };
 		A1000000000000000000002E /* AuthenticationSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AuthenticationSession.swift; sourceTree = "<group>"; };
 		A1000000000000000000002F /* KeychainTokenStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainTokenStoreTests.swift; sourceTree = "<group>"; };
@@ -199,6 +211,9 @@
 				A10000000000000000000021 /* FloatingBrainApp.swift */,
 				A10000000000000000000022 /* ContentView.swift */,
 				AB1100000000000000000002 /* VoiceCapture.swift */,
+				AFC200000000000000000001 /* AccountRemoval.swift */,
+				AFC100000000000000000001 /* PersonalResearch.swift */,
+				AFC000000000000000000001 /* AgentWork.swift */,
 				A10000000000000000000023 /* SyncState.swift */,
 				A10000000000000000000024 /* ReminderSyncService.swift */,
 				A10000000000000000000028 /* ReminderAccessService.swift */,
@@ -241,6 +256,9 @@
 				A10000000000000000000025 /* SyncStateTests.swift */,
 				A1000000000000000000002A /* DashboardViewModelTests.swift */,
 				A1000000000000000000002C /* SyncModelsTests.swift */,
+				AFC210000000000000000001 /* AccountRemovalTests.swift */,
+				AFC110000000000000000001 /* PersonalResearchTests.swift */,
+				AFC010000000000000000001 /* AgentWorkTests.swift */,
 				A1000000000000000000002F /* KeychainTokenStoreTests.swift */,
 				B10000000000000000000031 /* CognitoOAuthTests.swift */,
 				B10000000000000000000033 /* CognitoWebAuthenticatorTests.swift */,
@@ -451,6 +469,9 @@
 				A10000000000000000000011 /* FloatingBrainApp.swift in Sources */,
 				A10000000000000000000012 /* ContentView.swift in Sources */,
 				AB1100000000000000000001 /* VoiceCapture.swift in Sources */,
+				AFC200000000000000000002 /* AccountRemoval.swift in Sources */,
+				AFC100000000000000000002 /* PersonalResearch.swift in Sources */,
+				AFC000000000000000000002 /* AgentWork.swift in Sources */,
 				A10000000000000000000013 /* SyncState.swift in Sources */,
 				A10000000000000000000014 /* ReminderSyncService.swift in Sources */,
 				A10000000000000000000016 /* ReminderAccessService.swift in Sources */,
@@ -479,6 +500,9 @@
 				A10000000000000000000015 /* SyncStateTests.swift in Sources */,
 				A10000000000000000000018 /* DashboardViewModelTests.swift in Sources */,
 				A1000000000000000000001A /* SyncModelsTests.swift in Sources */,
+				AFC210000000000000000002 /* AccountRemovalTests.swift in Sources */,
+				AFC110000000000000000002 /* PersonalResearchTests.swift in Sources */,
+				AFC010000000000000000002 /* AgentWorkTests.swift in Sources */,
 				A1000000000000000000001D /* KeychainTokenStoreTests.swift in Sources */,
 				A1000000000000000000001F /* CognitoOAuthTests.swift in Sources */,
 				C10000000000000000000021 /* CognitoWebAuthenticatorTests.swift in Sources */,

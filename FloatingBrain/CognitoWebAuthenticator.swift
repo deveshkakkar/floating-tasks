@@ -64,7 +64,7 @@ final class CognitoWebAuthenticator: NSObject, ASWebAuthenticationPresentationCo
         self.presentationAnchorProvider = presentationAnchorProvider
     }
 
-    func authenticate() async throws -> CognitoAuthorizationResult {
+    func authenticate(ephemeral: Bool = false) async throws -> CognitoAuthorizationResult {
         let challenge = try PKCEChallenge.generate()
         let state = UUID().uuidString
         let request = try requestBuilder.build(state: state, challenge: challenge)
@@ -98,7 +98,7 @@ final class CognitoWebAuthenticator: NSObject, ASWebAuthenticationPresentationCo
             }
 
             authenticationSession.presentationContextProvider = self
-            authenticationSession.prefersEphemeralWebBrowserSession = false
+            authenticationSession.prefersEphemeralWebBrowserSession = ephemeral
             guard authenticationSession.start() else {
                 continuation.resume(throwing: CognitoWebAuthenticationError.unableToStart)
                 return

@@ -292,6 +292,15 @@ final class DashboardViewModel: ObservableObject {
 
     private let shareInbox: SharedDropInbox?
     private var shareOwner: UUID?
+    var memoryOwner: UUID? { state.authentication == .signedIn ? shareOwner : nil }
+
+    func clearRemovedAccount(_ owner: UUID) throws {
+        guard memoryOwner == owner else { throw CancellationError() }
+        try LocalRemoval.clear(owner: owner, shares: shareInbox)
+        if let memoryKey { UserDefaults.standard.removeObject(forKey: memoryKey) }
+        signOut()
+        guard state.authentication == .signedOut else { throw KeychainTokenStoreError.invalidToken }
+    }
     private var importingShares = false
 
     func importShares() async {
