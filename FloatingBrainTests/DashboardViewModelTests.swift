@@ -682,6 +682,55 @@ final class CloudDashboardTests: XCTestCase {
         XCTAssertTrue(second.dailyTasks.isEmpty)
     }
 
+    func testTodayUndoReopensInPlaceAndClearsWidgetPendingCompletion() async throws {
+        let vm = model()
+        cloud.daily = { [day = selection()] in day }
+        await vm.refreshReminderStatus()
+        await vm.completeDailyTask(try XCTUnwrap(vm.dailyTasks.first))
+        let done = try XCTUnwrap(vm.dailyTasks.first)
+        var calls = [String]()
+        cloud.ownerHandler = { path, body in
+            calls.append(path)
+            if calls.count == 1 { return Data(#"{"items":[],"nextCursor":"second"}"#.utf8) }
+            if calls.count == 2 {
+                return Data(#"{"items":[{"externalId":"one","canUndo":true,"revision":"v2"}],"nextCursor":"unused"}"#.utf8)
+            }
+            XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: XCTUnwrap(body)),
+                           ["action": "undo", "externalId": "one", "revision": "v2"])
+            return Data(#"{"ok":true}"#.utf8)
+        }
+        await vm.undoDailyTask(done)
+        await vm.undoDailyTask(done)
+        XCTAssertEqual(calls, ["reminders/completed", "reminders/completed", "reminders/manage"])
+        XCTAssertEqual(vm.dailyTasks.map(\.id), ["one", "two"])
+        XCTAssertEqual(vm.dailyTasks.map(\.completed), [false, false])
+        XCTAssertEqual(store.snapshot?.tasks, vm.dailyTasks)
+        XCTAssertEqual(store.snapshot?.pendingCompletions, [])
+        XCTAssertNil(vm.completionErrors["one"])
+    }
+
+    func testTodayUndoKeepsCheckmarkWhenOfflineOrIneligible() async throws {
+        let vm = model()
+        cloud.daily = { [day = selection()] in day }
+        await vm.refreshReminderStatus()
+        for task in vm.dailyTasks { await vm.completeDailyTask(task) }
+        let done = try XCTUnwrap(vm.dailyTasks.first)
+        cloud.ownerHandler = { _, _ in throw URLError(.notConnectedToInternet) }
+        await vm.undoDailyTask(done)
+        XCTAssertNotNil(vm.completionErrors["one"])
+        XCTAssertNil(vm.undoingID)
+        var calls = [String]()
+        cloud.ownerHandler = { path, _ in
+            calls.append(path)
+            return Data(#"{"items":[{"externalId":"one","canUndo":false,"revision":"v2"}]}"#.utf8)
+        }
+        await vm.undoDailyTask(done)
+        await vm.undoDailyTask(try XCTUnwrap(vm.dailyTasks.last))
+        XCTAssertEqual(calls, ["reminders/completed"])
+        XCTAssertNotNil(vm.completionErrors["one"])
+        XCTAssertEqual(store.snapshot?.tasks.map(\.completed), [true, true])
+    }
+
     func testBothViewsRouteBySourceAndPreserveSlots() async throws {
         apple.status = .authorized // No local list. Cloud selection still loads.
         let data = selection()

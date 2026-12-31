@@ -297,8 +297,12 @@ struct ContentView: View {
         VStack(spacing: 0) {
             Divider().overlay(FloatingBrainPalette.ink)
             ForEach(viewModel.dailyTasks) { task in
+                let canUndo = task.completed && !task.pinned && task.source != "APPLE_REMINDERS"
                 Button {
-                    Task { await viewModel.completeDailyTask(task) }
+                    Task {
+                        if task.completed { await viewModel.undoDailyTask(task) }
+                        else { await viewModel.completeDailyTask(task) }
+                    }
                 } label: {
                     HStack(spacing: 14) {
                         Image(systemName: task.completed ? "checkmark.circle.fill" : "circle")
@@ -313,13 +317,20 @@ struct ContentView: View {
                         }
                         .multilineTextAlignment(.leading)
                         Spacer(minLength: 0)
+                        if viewModel.undoingID == task.id {
+                            ProgressView()
+                        } else if canUndo {
+                            Text("Undo").font(.callout.weight(.medium)).foregroundStyle(Color.accentColor)
+                        } else if task.completed && task.source == "APPLE_REMINDERS" {
+                            Text("Reopen in Reminders").font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                     .padding(.vertical, 14).frame(minHeight: 78).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .disabled(task.completed)
-                .accessibilityLabel(task.completed ? "Completed \(task.text)" : "Finish \(task.text)")
-                .accessibilityHint(task.reason ?? "")
+                .disabled(task.completed && (!canUndo || viewModel.loadingHistory || viewModel.undoingID != nil))
+                .accessibilityLabel(canUndo ? "Undo completion of \(task.text)" : task.completed ? "Completed \(task.text)" : "Finish \(task.text)")
+                .accessibilityHint(task.completed ? "" : task.reason ?? "")
                 if let error = viewModel.completionErrors[task.id] {
                     Text(error).foregroundStyle(FloatingBrainPalette.danger)
                 }

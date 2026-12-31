@@ -402,22 +402,56 @@ final class DashboardViewModel: ObservableObject {
         historyError = nil
         defer { if current == session { loadingHistory = false } }
         do {
-            var cursor: String?
-            var seen = Set<String>()
-            var rows: [String: CompletedTask] = [:]
-            repeat {
-                try Task.checkCancellation()
-                let page: CompletedTaskPage = try await ownerRequest("reminders/completed", cursor: cursor)
-                for row in page.items { rows[row.id] = row }
-                cursor = page.nextCursor
-                if let cursor, !seen.insert(cursor).inserted { throw ReminderSyncAPIError.invalidResponse }
-            } while cursor != nil
+            let rows = try await historyRows()
+            guard current == session else { return }
             completedTasks = rows.values.sorted {
                 if $0.completedAt == $1.completedAt { return $0.id < $1.id }
                 return ($0.completedAt ?? .distantPast) > ($1.completedAt ?? .distantPast)
             }
         } catch {
             if current == session && !Task.isCancelled { historyError = error.localizedDescription }
+        }
+    }
+
+    private func historyRows(stoppingAt id: String? = nil) async throws -> [String: CompletedTask] {
+        var cursor: String?
+        var seen = Set<String>()
+        var rows: [String: CompletedTask] = [:]
+        repeat {
+            try Task.checkCancellation()
+            let page: CompletedTaskPage = try await ownerRequest("reminders/completed", cursor: cursor)
+            for row in page.items {
+                if let id {
+                    if row.id == id { return [id: row] }
+                } else {
+                    rows[row.id] = row
+                }
+            }
+            cursor = page.nextCursor
+            if let cursor, !seen.insert(cursor).inserted { throw ReminderSyncAPIError.invalidResponse }
+        } while cursor != nil
+        return rows
+    }
+
+    func undoDailyTask(_ task: DailyTask) async {
+        guard task.completed, !task.pinned, task.source != "APPLE_REMINDERS",
+              dailyTasks.contains(task), state.authentication == .signedIn,
+              !loadingHistory, undoingID == nil else { return }
+        let current = session
+        let date = snapshot?.selectionDate
+        undoingID = task.id
+        completionErrors[task.id] = nil
+        defer { if current == session { undoingID = nil } }
+        do {
+            let rows = try await historyRows(stoppingAt: task.id)
+            guard current == session, date == snapshot?.selectionDate, dailyTasks.contains(task) else { return }
+            guard let row = rows[task.id], row.canUndo, let revision = row.revision else {
+                completionErrors[task.id] = "Can’t undo this completion. Repeating tasks keep their next occurrence."
+                return
+            }
+            try await reopenTask(task.id, revision: revision)
+        } catch {
+            if current == session { completionErrors[task.id] = "Couldn’t undo completion. Try again. " + error.localizedDescription }
         }
     }
 
@@ -429,18 +463,28 @@ final class DashboardViewModel: ObservableObject {
         historyError = nil
         defer { if current == session { undoingID = nil } }
         do {
-            try await manageCloudTask(task.id, action: "undo", revision: revision)
-            completedTasks.removeAll { $0.id == task.id }
-            if var cached = snapshot, let index = cached.tasks.firstIndex(where: { $0.id == task.id }) {
-                cached.pendingCompletions?.remove(task.id)
-                cached.tasks[index].completed = false
-                publish(cached)
-            }
-            await loadAllTasks()
-            if current == session { await refreshReminderStatus() }
+            try await reopenTask(task.id, revision: revision)
         } catch {
             if current == session { historyError = "Couldn’t undo completion. Refresh history and try again. " + error.localizedDescription }
         }
+    }
+
+    private func reopenTask(_ id: String, revision: String) async throws {
+        let current = session
+        try await manageCloudTask(id, action: "undo", revision: revision)
+        guard current == session else { return }
+        completionErrors[id] = nil
+        if let index = allTasks.firstIndex(where: { $0.id == id }) { allTasks[index].completed = false }
+        completedTasks.removeAll { $0.id == id }
+        // A daily read started before the undo may still report the task as complete.
+        fetchRevision += 1
+        if var cached = snapshot, let index = cached.tasks.firstIndex(where: { $0.id == id }) {
+            cached.pendingCompletions?.remove(id)
+            cached.tasks[index].completed = false
+            publish(cached)
+        }
+        await loadAllTasks()
+        if current == session { await refreshReminderStatus() }
     }
 
     func loadArchivedTasks() async {
