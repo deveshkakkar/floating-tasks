@@ -36,6 +36,7 @@ final class DashboardViewModelTests: XCTestCase {
 
 private final class MockTaskNotificationScheduler: TaskNotificationScheduling {
     private(set) var scheduledTaskCount: Int?
+    var scheduleCalls = 0
     var permissionRequests = 0
     var requestedDate: Date?
     var requestedTimeMinutes: Int?
@@ -45,6 +46,7 @@ private final class MockTaskNotificationScheduler: TaskNotificationScheduling {
     func cancel() { scheduledTaskCount = 0 }
     func schedule(requestPermission: Bool, timeMinutes: Int,
                   selection: (Date) async throws -> DailySelectionResponse) async throws {
+        scheduleCalls += 1
         if requestPermission { permissionRequests += 1 }
         requestedTimeMinutes = timeMinutes
         if let requestedDate {
@@ -309,8 +311,10 @@ private final class ForegroundSyncSpy: ReminderSyncService, OwnerAPI {
     func fetchArchivedReminders() async throws -> [ArchivedReminder] { [] }
     func checkBackend() async -> BackendDiagnostics { .notChecked }
     func restoreReminder(withID externalID: String) async throws { XCTFail() }
+    var beforeComplete: (@MainActor (String) async throws -> Void)?
     var completionError: ReminderSyncAPIError?
     func completeReminder(withID externalID: String) async throws {
+        try await beforeComplete?(externalID)
         if let completionError { throw completionError }
         completed.append(externalID)
     }
@@ -338,9 +342,9 @@ final class CloudDashboardTests: XCTestCase {
         UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
     }
 
-    private func model() -> DashboardViewModel {
+    private func model(clock: MockTaskNotificationScheduler = MockTaskNotificationScheduler()) -> DashboardViewModel {
         DashboardViewModel(state: SyncState(authentication: .signedIn), reminderService: apple,
-                           taskNotificationScheduler: MockTaskNotificationScheduler(),
+                           taskNotificationScheduler: clock,
                            syncService: cloud, authenticationSession: account, widgetStore: store)
     }
 
@@ -934,19 +938,125 @@ final class CloudDashboardTests: XCTestCase {
         XCTAssertEqual(Set(short.selected), ["one", "two"])
     }
 
+    func testWidgetBatchRefreshesOnceEvenForTasksOutsideToday() async {
+        for count in [1, 3, 10, 30] {
+            let clock = MockTaskNotificationScheduler()
+            let ids = (0..<count).map { String($0) }
+            let session = account.sessionID!
+            let today = ids.prefix(3).map { DailyTask(id: $0, text: $0) }
+            store.snapshot = DailySnapshot(sessionID: session, selectionDate: "2026-12-30", updatedAt: Date(), tasks: today)
+            store.pendingCompletions = ids.map { WidgetCompletionEvent(sessionID: session, taskID: $0, source: "AI") }
+            cloud.completed = []
+            let vm = model(clock: clock)
+
+            await vm.processWidgetCompletions()
+            await vm.processWidgetCompletions()
+
+            XCTAssertEqual(cloud.completed, ids)
+            XCTAssertTrue(store.pendingCompletions.isEmpty)
+            XCTAssertEqual(store.snapshot?.pendingCompletions, Set(today.map(\.id)))
+            XCTAssertEqual(store.snapshot?.tasks, vm.dailyTasks)
+            XCTAssertTrue(vm.dailyTasks.allSatisfy(\.completed))
+            XCTAssertEqual(clock.scheduleCalls, 1)
+        }
+    }
+
+    func testWidgetBatchKeepsFailedAndNewEventsWhileSkippingCompletedRows() async {
+        let clock = MockTaskNotificationScheduler()
+        let session = account.sessionID!
+        func event(_ id: String) -> WidgetCompletionEvent {
+            WidgetCompletionEvent(sessionID: session, taskID: id, source: "AI")
+        }
+        store.snapshot = DailySnapshot(sessionID: session, selectionDate: "2026-12-30", updatedAt: Date(),
+                                       tasks: [DailyTask(id: "done", text: "Done", completed: true)])
+        let vm = model(clock: clock)
+        store.pendingCompletions = [event("done")]
+        await vm.processWidgetCompletions()
+        XCTAssertTrue(store.pendingCompletions.isEmpty)
+        XCTAssertEqual(clock.scheduleCalls, 0)
+
+        let failed = event("offline")
+        let incoming = event("new")
+        store.pendingCompletions = [event("first"), failed, event("last")]
+        cloud.beforeComplete = { [store] id in
+            if id == "offline" {
+                store.enqueueCompletion(incoming)
+                throw URLError(.notConnectedToInternet)
+            }
+        }
+        await vm.processWidgetCompletions()
+        XCTAssertEqual(cloud.completed, ["first", "last"])
+        XCTAssertEqual(store.pendingCompletions, [failed, incoming])
+        XCTAssertEqual(clock.scheduleCalls, 1)
+    }
+
+    func testCancelledWidgetBatchStopsAfterAcknowledgedSuccess() async {
+        let clock = MockTaskNotificationScheduler()
+        let vm = model(clock: clock)
+        let events = ["first", "second", "third"].map {
+            WidgetCompletionEvent(sessionID: account.sessionID!, taskID: $0, source: "AI")
+        }
+        store.pendingCompletions = events
+        cloud.beforeComplete = { id in
+            if id == "second" {
+                withUnsafeCurrentTask { $0?.cancel() }
+                try Task.checkCancellation()
+            }
+        }
+        await Task { await vm.processWidgetCompletions() }.value
+        XCTAssertEqual(cloud.completed, ["first"])
+        XCTAssertEqual(store.pendingCompletions, Array(events.dropFirst()))
+        XCTAssertEqual(clock.scheduleCalls, 1)
+    }
+
+    func testWidgetBatchDoesNotAcknowledgeAnInFlightDirectCompletion() async {
+        let clock = MockTaskNotificationScheduler()
+        let vm = model(clock: clock)
+        let event = WidgetCompletionEvent(sessionID: account.sessionID!, taskID: "one", source: "AI")
+        store.pendingCompletions = [event]
+        cloud.beforeComplete = { [weak vm, store] _ in
+            await vm?.processWidgetCompletions()
+            XCTAssertEqual(store.pendingCompletions, [event])
+            XCTAssertEqual(clock.scheduleCalls, 0)
+        }
+        await vm.completeDailyTask(DailyTask(id: "one", text: "One", source: "AI"))
+        XCTAssertEqual(cloud.completed, ["one"])
+        XCTAssertEqual(clock.scheduleCalls, 1)
+    }
+
+    func testSignOutDuringWidgetBatchSuppressesPendingRefresh() async {
+        let clock = MockTaskNotificationScheduler()
+        let vm = model(clock: clock)
+        store.pendingCompletions = ["first", "second", "third"].map {
+            WidgetCompletionEvent(sessionID: account.sessionID!, taskID: $0, source: "AI")
+        }
+        cloud.beforeComplete = { [weak vm] id in
+            if id == "second" { vm?.signOut() }
+        }
+        await vm.processWidgetCompletions()
+        XCTAssertEqual(cloud.completed, ["first", "second"])
+        XCTAssertTrue(store.pendingCompletions.isEmpty)
+        XCTAssertNil(store.snapshot)
+        XCTAssertEqual(clock.scheduleCalls, 0)
+    }
+
     func testWidgetRetriesOnlyTheCurrentSessionAndClearsOnSignOut() async {
-        let vm = model()
+        let clock = MockTaskNotificationScheduler()
+        let vm = model(clock: clock)
         let day = selection()
         cloud.daily = { day }
         await vm.refreshReminderStatus()
         let other = WidgetCompletionEvent(sessionID: UUID(), taskID: "other", source: "AI")
         let event = WidgetCompletionEvent(sessionID: account.sessionID!, taskID: "one", source: "SHARE_EXTENSION")
         store.pendingCompletions = [other, event]
+        let initialCalls = clock.scheduleCalls
         cloud.completionError = .transport("Offline")
         await vm.processWidgetCompletions()
         XCTAssertEqual(store.pendingCompletions, [other, event])
+        XCTAssertEqual(clock.scheduleCalls, initialCalls)
         cloud.completionError = nil
         await vm.processWidgetCompletions()
+        XCTAssertEqual(clock.scheduleCalls, initialCalls + 1)
         XCTAssertEqual(cloud.completed, ["one"])
         XCTAssertEqual(store.pendingCompletions, [other])
         vm.signOut()
